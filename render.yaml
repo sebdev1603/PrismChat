@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: prismchat
+    runtime: python
+    plan: free
+    buildCommand: python -m py_compile server.py
+    startCommand: python -u server.py
+    healthCheckPath: /api/config
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: GUEST_GEMINI_API_KEY
+        sync: false

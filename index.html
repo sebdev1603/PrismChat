@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <title>PrismChat — Gemini</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.10.0/styles/github-dark.min.css" id="hljs-theme" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.10.0/highlight.min.js" defer></script>
+</head>
+<body>
+  <!-- ==================== AUTH / LOGIN MODAL ==================== -->
+  <div id="auth-screen" class="auth-screen hidden" role="dialog" aria-modal="true">
+    <div class="auth-card">
+      <button type="button" id="auth-close-btn" class="icon-btn auth-close-btn" title="Continue as Guest" aria-label="Close sign in">✕</button>
+      <div class="auth-logo">
+        <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="prismGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#60A5FA" />
+              <stop offset="50%" stop-color="#A78BFA" />
+              <stop offset="100%" stop-color="#F472B6" />
+            </linearGradient>
+          </defs>
+          <path d="M18 3L31.5 27.5H4.5L18 3Z" stroke="url(#prismGrad)" stroke-width="2.4" stroke-linejoin="round" fill="url(#prismGrad)" fill-opacity="0.14"/>
+          <path d="M18 10.5L24.5 23H11.5L18 10.5Z" fill="url(#prismGrad)"/>
+        </svg>
+        <span>PrismChat</span>
+      </div>
+
+      <h1>Sign in to chat with Gemini</h1>
+      <p class="auth-subtitle">
+        Log into your Google account and use Gemini in a fast, familiar ChatGPT-style workspace.
+      </p>
+
+      <!-- Auth Tabs -->
+      <div class="auth-tabs" role="tablist">
+        <button class="auth-tab active" data-auth-tab="apikey" role="tab" aria-selected="true">
+          AI Studio Key
+        </button>
+        <button class="auth-tab" data-auth-tab="google" role="tab" aria-selected="false">
+          Google Account
+        </button>
+        <button class="auth-tab" data-auth-tab="antigravity" role="tab" aria-selected="false">
+          Antigravity (Local)
+        </button>
+        <button type="button" class="auth-tab" data-auth-tab="openai" role="tab" aria-selected="false">
+          DeepSeek / OpenAI
+        </button>
+      </div>
+
+      <!-- Tab 1: Direct Gemini API Key (Default on Website for Free Gemini 4 Hydrogen) -->
+      <div id="tab-apikey" class="auth-panel active">
+        <p class="auth-panel-note">
+          Use <strong>Gemini 4 Hydrogen</strong> free in your browser — no credit card required.
+        </p>
+        <div class="form-group">
+          <label for="direct-api-key">
+            Google AI Studio API Key
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="link-btn">Get free key ↗</a>
+          </label>
+          <input
+            type="password"
+            id="direct-api-key"
+            placeholder="AIzaSy..."
+            autocomplete="off"
+          />
+        </div>
+        <button type="button" id="apikey-signin-btn" class="btn-primary">
+          Start Chatting with Gemini
+        </button>
+      </div>
+
+      <!-- Tab 2: Google OAuth 2.0 -->
+      <div id="tab-google" class="auth-panel">
+        <div class="form-group">
+          <label for="oauth-client-id">
+            Google OAuth Client ID
+            <button type="button" class="link-btn" id="open-setup-guide-btn">How to get one?</button>
+          </label>
+          <input
+            type="text"
+            id="oauth-client-id"
+            placeholder="1234567890-xxxx.apps.googleusercontent.com"
+            autocomplete="off"
+          />
+        </div>
+
+        <details class="advanced-oauth">
+          <summary>Advanced OAuth options (optional)</summary>
+          <div class="form-group" style="margin-top: 10px;">
+            <label for="oauth-gcp-project">Google Cloud Project ID (<code>x-goog-user-project</code>)</label>
+            <input
+              type="text"
+              id="oauth-gcp-project"
+              placeholder="my-gcp-project-id (optional)"
+              autocomplete="off"
+            />
+          </div>
+          <div class="form-group">
+            <label for="oauth-fallback-key">Optional AI Studio Key (if using Google login for profile only)</label>
+            <input
+              type="password"
+              id="oauth-fallback-key"
+              placeholder="AIza... (optional)"
+              autocomplete="off"
+            />
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="oauth-cloud-scope" />
+            <span>Also request <code>cloud-platform</code> scope</span>
+          </label>
+        </details>
+
+        <button type="button" id="google-signin-btn" class="btn-google">
+          <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+            <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.615 24 12.255 24z"/>
+            <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z"/>
+            <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.64 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+          </svg>
+          <span>Continue with Google</span>
+        </button>
+      </div>
+
+      <!-- Tab 3: Google Antigravity (Local Web App) -->
+      <div id="tab-antigravity" class="auth-panel">
+        <!-- Shown when running local_app.py -->
+        <div id="ag-local-ready" class="hidden">
+          <div id="ag-status-box" class="ag-status-box">
+            <span id="ag-status-text">Checking local Antigravity environment...</span>
+          </div>
+          <div id="ag-auth-url-box" class="ag-auth-url-box hidden"></div>
+          <button type="button" id="ag-signin-btn" class="btn-google" style="margin-bottom: 10px;">
+            <span>Sign in with Google Antigravity</span>
+          </button>
+          <button type="button" id="ag-enter-btn" class="btn-primary">
+            Continue to Chat (Neon / Argon / Carbon)
+          </button>
+        </div>
+
+        <!-- Shown on the public Website -->
+        <div id="ag-web-download">
+          <p class="auth-panel-note">
+            Advanced frontier models (<strong>Gemini 4 Neon</strong>, <strong>Argon</strong>, <strong>Carbon</strong>) run inside the isolated <strong>PrismChat Local App</strong> using your own Google Antigravity login.
+          </p>
+          <a href="/api/download-local-app" download="PrismChat-Local.zip" class="btn-primary download-cta">
+            Download PrismChat-Local.zip
+          </a>
+        </div>
+      </div>
+
+      <!-- Tab 4: DeepSeek / OpenRouter (Free) / OpenAI-Compatible -->
+      <div id="tab-openai" class="auth-panel">
+        <p class="auth-panel-note">
+          Just pick a provider and paste your API key — the endpoint URL is configured automatically.
+        </p>
+        <div class="form-group">
+          <label for="openai-provider-select">Provider</label>
+          <select id="openai-provider-select" class="pet-ai-style-select" style="width: 100%; padding: 9px 11px; font-size: 13.5px;">
+            <option value="openrouter" selected>OpenRouter (Best Free AIs: Nemotron, Gemma 4, Code &amp; Auto)</option>
+            <option value="deepseek">DeepSeek Direct API</option>
+            <option value="openai">OpenAI (ChatGPT)</option>
+            <option value="groq">Groq (Free Fast Models)</option>
+            <option value="ollama">Ollama (Local &amp; Free)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="openai-api-key">
+            API Key
+            <a id="openai-key-link" href="https://openrouter.ai/keys" target="_blank" rel="noopener" class="link-btn">Get free OpenRouter key ↗</a>
+          </label>
+          <input
+            type="password"
+            id="openai-api-key"
+            placeholder="sk-or-v1-..."
+            autocomplete="off"
+          />
+        </div>
+        <details class="advanced-oauth">
+          <summary>Advanced: Custom Base URL (optional)</summary>
+          <div class="form-group" style="margin-top: 10px; margin-bottom: 0;">
+            <label for="openai-base-url">Base URL</label>
+            <input
+              type="text"
+              id="openai-base-url"
+              value="https://openrouter.ai/api/v1"
+              placeholder="https://openrouter.ai/api/v1"
+              autocomplete="off"
+            />
+          </div>
+        </details>
+        <button type="button" id="openai-signin-btn" class="btn-primary">
+          Start Chatting with DeepSeek / OpenAI
+        </button>
+      </div>
+
+      <div id="auth-error" class="auth-error hidden" role="alert"></div>
+
+      <div class="auth-divider"><span>or</span></div>
+
+      <button type="button" id="demo-mode-btn" class="btn-ghost">
+        Preview UI in Demo Mode
+      </button>
+
+      <p class="auth-footnote">
+        Credentials stay in your browser only — requests go directly to Google's Gemini API.
+      </p>
+    </div>
+  </div>
+
+  <!-- ==================== MAIN CHAT APPLICATION ==================== -->
+  <div id="app-shell" class="app-shell">
+    <!-- Mobile backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Chat history">
+      <div class="sidebar-top">
+        <button id="sidebar-close-btn" class="icon-btn" title="Close sidebar" aria-label="Close sidebar">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>
+          </svg>
+        </button>
+        <button id="new-chat-btn" class="new-chat-btn" title="New chat (Ctrl+Shift+O)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+          </svg>
+          <span>New chat</span>
+        </button>
+      </div>
+
+      <div class="sidebar-search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input type="text" id="chat-search-input" placeholder="Search chats..." aria-label="Search chats" />
+      </div>
+
+      <nav id="chat-list" class="chat-list"></nav>
+
+      <div class="sidebar-footer">
+        <button id="account-menu-btn" class="account-btn" aria-haspopup="true" aria-expanded="false">
+          <div id="user-avatar" class="user-avatar">G</div>
+          <div class="user-meta">
+            <div id="user-name" class="user-name">Google User</div>
+            <div id="user-email" class="user-email">Signed in</div>
+          </div>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>
+          </svg>
+        </button>
+
+        <div id="account-popover" class="account-popover hidden">
+          <div id="auth-mode-badge" class="popover-badge">Google OAuth</div>
+          <button type="button" id="open-settings-menu-btn" class="popover-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+            Settings &amp; Model Config
+          </button>
+          <button type="button" id="refresh-token-btn" class="popover-item hidden">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+            Refresh Google Session
+          </button>
+          <button type="button" id="signout-btn" class="popover-item danger">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
+            </svg>
+            <span id="signout-btn-label">Sign out</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <main class="main-area">
+      <!-- Top Header -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button aria-controls="sidebar" aria-expanded="false" id="sidebar-open-btn" class="icon-btn hidden" title="Open sidebar" aria-label="Open sidebar">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>
+            </svg>
+          </button>
+
+          <!-- Model Picker -->
+          <div class="model-picker">
+            <button id="model-picker-btn" class="model-picker-btn" aria-haspopup="listbox" aria-expanded="false">
+              <span id="active-model-label">Gemini 3.8 Flash</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </button>
+            <div id="model-dropdown" class="model-dropdown hidden" role="listbox"></div>
+          </div>
+        </div>
+
+        <button id="mobile-actions-btn" class="mobile-actions-btn" type="button" aria-controls="header-actions" aria-expanded="false">Menu</button>
+        <div class="topbar-right" id="header-actions">
+          <button type="button" id="download-local-btn" class="local-app-pill" title="Download isolated local app for Neon, Argon & Carbon">
+            <span>⬇ Get Local App</span>
+          </button>
+          <span id="local-mode-badge" class="local-mode-badge hidden">
+            Local App · Antigravity
+          </span>
+          <button type="button" id="pet-toggle-btn" class="pet-toggle-btn" title="Choose or create an animated AI Pet character">
+            <span>🐾</span>
+            <span id="pet-toggle-label">Pet</span>
+          </button>
+          <button type="button" id="dot-toggle-btn" class="dot-toggle-btn" title="Open Prism Dot Agent workspace (Tasks, Approvals, Memory & Activity)">
+            <span class="dot-pulse" id="dot-pulse"></span>
+            <span>Dot</span>
+            <span id="dot-badge" class="dot-badge hidden">0</span>
+          </button>
+          <button type="button" id="topbar-signin-btn" class="topbar-signin-btn">Sign in</button>
+          <button id="theme-toggle-btn" class="icon-btn" title="Toggle light/dark theme" aria-label="Toggle theme">
+            <svg id="theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="hidden">
+              <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+            </svg>
+            <svg id="theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          </button>
+          <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Guest / Demo mode banner -->
+      <div id="demo-banner" class="demo-banner hidden">
+        <span id="demo-banner-text">Chatting as <strong>Guest</strong> on Gemini 3.5 Flash-Lite — Sign in free for Gemini 4 Hydrogen.</span>
+        <button type="button" id="demo-connect-btn">Sign in</button>
+      </div>
+
+      <!-- Messages Viewport -->
+      <div id="messages-scroll" class="messages-scroll">
+        <!-- Empty / Welcome State -->
+        <div id="welcome-screen" class="welcome-screen">
+          <div class="welcome-icon" title="Interactive fluid Prism — move or click me">
+            <svg id="welcome-prism-svg" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="welcomeGrad" x1="12" y1="12" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+                  <stop id="wg-stop-1" offset="0%" stop-color="#60A5FA" />
+                  <stop id="wg-stop-2" offset="50%" stop-color="#A78BFA" />
+                  <stop id="wg-stop-3" offset="100%" stop-color="#F472B6" />
+                </linearGradient>
+                <filter id="prismGlow" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="3.5" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+              <path id="prism-outer" d="M60 18 L102 94 L18 94 Z" stroke="url(#welcomeGrad)" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round" fill="url(#welcomeGrad)" fill-opacity="0.22" filter="url(#prismGlow)" />
+              <path id="prism-inner" d="M60 44 L80 82 L40 82 Z" fill="url(#welcomeGrad)" fill-opacity="0.92" />
+              <path id="prism-sheen" d="M48 36 Q60 32 72 48" stroke="rgba(255,255,255,0.65)" stroke-width="2.5" stroke-linecap="round" fill="none" />
+              <g id="prism-particles"></g>
+            </svg>
+          </div>
+          <h2 id="welcome-heading">What can I help with?</h2>
+          <button type="button" class="welcome-studio" id="welcome-studio">
+            <span class="companion-window" aria-hidden="true"><img id="welcome-companion" alt="" /></span>
+            <span><strong>Create a companion</strong><small>Turn a photo or an idea into an animated pet</small></span>
+          </button>
+          <div class="starter-grid">
+            <button type="button" class="starter-card" data-prompt="Write a clean Python script that organizes my Downloads folder by file type and logs what it moved.">
+              <span class="starter-title">Write code</span>
+              <span class="starter-desc">Organize a Downloads folder with Python</span>
+            </button>
+            <button type="button" class="starter-card" data-prompt="Explain how OAuth 2.0 works in simple terms with a step-by-step analogy.">
+              <span class="starter-title">Explain a concept</span>
+              <span class="starter-desc">How OAuth 2.0 works in plain English</span>
+            </button>
+            <button type="button" class="starter-card" data-prompt="Give me 5 creative weekend project ideas I can build with HTML, CSS, and JavaScript.">
+              <span class="starter-title">Brainstorm ideas</span>
+              <span class="starter-desc">Creative weekend web project ideas</span>
+            </button>
+            <button type="button" class="starter-card" data-prompt="Help me draft a concise, friendly follow-up email after a job interview.">
+              <span class="starter-title">Draft writing</span>
+              <span class="starter-desc">Polished post-interview follow-up email</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Active Thread -->
+        <div id="messages-container" class="messages-container hidden"></div>
+      </div>
+
+      <!-- Live Animated Pet Stage -->
+      <div id="pet-stage" class="pet-stage hidden" title="Click your Pet to interact!">
+        <div id="pet-bubble" class="pet-speech-bubble hidden"></div>
+        <div class="pet-stage-body">
+          <img id="pet-stage-gif" class="pet-stage-gif" alt="Active AI Pet" />
+          <div class="pet-stage-meta">
+            <span id="pet-stage-name">Mochi</span>
+            <span id="pet-stage-state" class="pet-state-pill">idle</span>
+          </div>
+          <div class="pet-stage-controls">
+            <button type="button" id="pet-walk-btn" class="pet-mini-btn" title="Make Pet walk">Walk</button>
+            <button type="button" id="pet-open-studio-btn" class="pet-mini-btn" title="Change Pet">Switch</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Composer Area -->
+      <div class="composer-wrap">
+        <div id="drop-overlay" class="drop-overlay hidden">Drop images or files to attach</div>
+
+        <div class="composer-box">
+          <div id="attachments-preview" class="attachments-preview hidden"></div>
+
+          <textarea
+            id="prompt-input"
+            rows="1"
+            placeholder="Message Gemini..."
+            aria-label="Message Gemini"
+          ></textarea>
+
+          <div class="composer-toolbar">
+            <div class="composer-tools-left">
+              <input type="file" id="file-input" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.js,.ts,.py,.html,.css" class="hidden" />
+              <button type="button" id="attach-btn" class="tool-pill" title="Attach image or file">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+                </svg>
+                <span>Attach</span>
+              </button>
+
+              <button type="button" id="search-grounding-btn" class="tool-pill" title="Toggle Google Search grounding" aria-pressed="false">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+                </svg>
+                <span>Search</span>
+              </button>
+
+              <button type="button" id="thinking-toggle-btn" class="tool-pill active" title="Show AI thinking & reasoning process" aria-pressed="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>
+                </svg>
+                <span>Think</span>
+              </button>
+            </div>
+
+            <div class="composer-tools-right">
+              <button type="button" id="stop-btn" class="send-btn stop hidden" title="Stop generating" aria-label="Stop generating">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="4" y="4" width="16" height="16" rx="2"/>
+                </svg>
+              </button>
+              <button type="button" id="send-btn" class="send-btn" title="Send message" aria-label="Send message" disabled>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <p class="composer-disclaimer">Gemini can make mistakes. Check important info.</p>
+      </div>
+    </main>
+
+    <!-- Right Dot Agent Drawer -->
+    <aside id="dot-drawer" class="dot-drawer hidden" aria-label="Dot Agent Workspace">
+      <div class="dot-header">
+        <div class="dot-title-wrap">
+          <span class="dot-pulse active"></span>
+          <h3>Prism Dot</h3>
+        </div>
+        <div class="dot-header-actions">
+          <button type="button" id="dot-notify-btn" class="dot-mini-pill" title="Enable proactive browser notifications">
+            🔔 Notify
+          </button>
+          <button type="button" id="dot-close-btn" class="icon-btn" title="Close Dot panel" aria-label="Close Dot panel">✕</button>
+        </div>
+      </div>
+
+      <div id="dot-mode-hint" class="dot-mode-hint">
+        Always-on background tasks, approval checkpoints, persistent memory &amp; live activity.
+      </div>
+
+      <div class="dot-tabs" role="tablist">
+        <button type="button" class="dot-tab active" data-dot-tab="tasks" role="tab" aria-selected="true">Tasks</button>
+        <button type="button" class="dot-tab" data-dot-tab="approvals" role="tab" aria-selected="false">
+          Approvals <span id="dot-approvals-count" class="dot-tab-count hidden">0</span>
+        </button>
+        <button type="button" class="dot-tab" data-dot-tab="memory" role="tab" aria-selected="false">Memory</button>
+        <button type="button" class="dot-tab" data-dot-tab="activity" role="tab" aria-selected="false">Activity</button>
+      </div>
+
+      <div class="dot-panels">
+        <!-- Tasks Panel -->
+        <div id="dot-panel-tasks" class="dot-panel active">
+          <div class="dot-form">
+            <input type="text" id="dot-task-title" placeholder="Task title (e.g., Daily AI news brief)" />
+            <textarea id="dot-task-prompt" rows="2" placeholder="Describe the goal Dot should work on in the background..."></textarea>
+            <div class="dot-form-row">
+              <select id="dot-task-schedule" aria-label="Schedule">
+                <option value="0">Run once in background</option>
+                <option value="5">Repeat every 5 min</option>
+                <option value="60">Repeat hourly</option>
+                <option value="1440">Repeat daily</option>
+              </select>
+            </div>
+            <label class="checkbox-row" style="margin: 8px 0 10px;">
+              <input type="checkbox" id="dot-task-approval" />
+              <span>Require approval checkpoint before running</span>
+            </label>
+            <button type="button" id="dot-add-task-btn" class="btn-primary" style="padding: 8px 14px; font-size: 13px;">
+              Launch Background Task
+            </button>
+          </div>
+          <div id="dot-tasks-list" class="dot-list"></div>
+        </div>
+
+        <!-- Approvals Panel -->
+        <div id="dot-panel-approvals" class="dot-panel">
+          <div id="dot-approvals-list" class="dot-list"></div>
+        </div>
+
+        <!-- Memory Panel -->
+        <div id="dot-panel-memory" class="dot-panel">
+          <p class="dot-subnote">
+            Saved memories are automatically injected into every chat and background task.
+          </p>
+          <div class="dot-form">
+            <textarea id="dot-memory-input" rows="2" placeholder="Add a persistent fact, preference, or project rule..."></textarea>
+            <button type="button" id="dot-add-memory-btn" class="btn-primary" style="padding: 8px 14px; font-size: 13px; margin-top: 8px;">
+              Save to Memory
+            </button>
+          </div>
+          <div id="dot-memory-list" class="dot-list"></div>
+        </div>
+
+        <!-- Activity Panel -->
+        <div id="dot-panel-activity" class="dot-panel">
+          <div id="dot-activity-list" class="dot-list"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ==================== SETTINGS MODAL ==================== -->
+  <div id="settings-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="settings-title">Settings</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="settings-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="system-prompt-input">Custom System Instructions</label>
+          <textarea id="system-prompt-input" rows="3" placeholder="e.g., Be concise, friendly, and include working code examples when relevant."></textarea>
+        </div>
+
+        <div class="form-group temp-control">
+          <label for="temperature-range">
+            <span>Response Style <span class="temp-sublabel">(Temperature)</span></span>
+            <span id="temperature-badge" class="temp-badge balanced">
+              <strong id="temperature-value">0.7</strong> · <span id="temperature-mode">Balanced</span>
+            </span>
+          </label>
+          <input type="range" id="temperature-range" class="temp-slider" min="0" max="2" step="0.1" value="0.7" />
+          <div class="temp-scale">
+            <span>Precise</span>
+            <span>Balanced</span>
+            <span>Creative</span>
+          </div>
+          <p id="temperature-hint" class="temp-hint">
+            Balanced for everyday chat, explanations, and general writing.
+          </p>
+        </div>
+
+        <label class="checkbox-row" style="margin-bottom: 14px;">
+          <input type="checkbox" id="settings-auto-fallback" checked />
+          <span>Auto-fallback to another free model during demand spikes (429 / 503)</span>
+        </label>
+
+        <div class="form-group">
+          <label for="settings-gcp-project">Google Cloud Project ID (optional <code>x-goog-user-project</code>)</label>
+          <input type="text" id="settings-gcp-project" placeholder="my-gcp-project-id" />
+        </div>
+
+        <div class="form-group">
+          <label for="settings-api-key">AI Studio API Key (optional override)</label>
+          <input type="password" id="settings-api-key" placeholder="AIza..." />
+        </div>
+
+        <details class="pet-advanced-details" style="margin-bottom: 14px;">
+          <summary>DeepSeek / OpenAI-Compatible Provider</summary>
+          <div class="pet-advanced-body">
+            <div class="form-group">
+              <label for="settings-openai-provider">Provider</label>
+              <select id="settings-openai-provider" class="pet-ai-style-select" style="width: 100%; padding: 9px 11px; font-size: 13.5px;">
+                <option value="openrouter">OpenRouter (Best Free AIs: Nemotron, Gemma 4, Code &amp; Auto)</option>
+                <option value="deepseek">DeepSeek Direct API</option>
+                <option value="openai">OpenAI (ChatGPT)</option>
+                <option value="groq">Groq (Free Fast Models)</option>
+                <option value="ollama">Ollama (Local &amp; Free)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="settings-openai-key">Provider API Key</label>
+              <input type="password" id="settings-openai-key" placeholder="sk-or-v1-..." autocomplete="off" />
+            </div>
+            <details class="advanced-oauth" style="margin-bottom: 0;">
+              <summary>Advanced: Custom Base URL (optional)</summary>
+              <div class="form-group" style="margin-top: 10px; margin-bottom: 0;">
+                <label for="settings-openai-base-url">Base URL</label>
+                <input type="text" id="settings-openai-base-url" placeholder="https://openrouter.ai/api/v1" autocomplete="off" />
+              </div>
+            </details>
+          </div>
+        </details>
+
+        <div id="settings-paid-unlock-row" class="form-group hidden">
+          <label>Pro/Paid Web Access (Verified)</label>
+          <button type="button" id="relock-paid-web-btn" class="btn-ghost" style="width: auto; padding: 7px 14px;">
+            Re-lock Pro Models (Return to Free / Local App mode)
+          </button>
+        </div>
+
+        <div class="settings-danger-zone">
+          <button type="button" id="clear-all-chats-btn" class="btn-danger-outline">Delete all chats</button>
+          <button type="button" id="save-settings-btn" class="btn-primary">Save changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== OAUTH SETUP GUIDE MODAL ==================== -->
+  <div id="setup-guide-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="guide-title">Set up Google Account Sign-In</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="setup-guide-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body guide-steps">
+        <ol>
+          <li>Open <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> and select or create a project.</li>
+          <li>Search for <strong>Generative Language API</strong> and click <strong>Enable</strong>.</li>
+          <li>Go to <strong>APIs &amp; Services → OAuth consent screen</strong>, choose <strong>External</strong>, and add your Google email as a <strong>Test user</strong>.</li>
+          <li>Go to <strong>APIs &amp; Services → Credentials → Create Credentials → OAuth client ID</strong>.</li>
+          <li>Select <strong>Web application</strong> and add this exact URL under <strong>Authorized JavaScript origins</strong>:
+            <div class="origin-pill"><code id="current-origin-code">http://localhost:8000</code></div>
+          </li>
+          <li>Copy the generated <strong>Client ID</strong> (<code>...apps.googleusercontent.com</code>) and paste it into PrismChat!</li>
+        </ol>
+        <p class="guide-tip">
+          <strong>Tip:</strong> Want the fastest setup without Google Cloud OAuth? Switch to the <strong>AI Studio Key</strong> tab and paste a free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== LOCAL APP DOWNLOAD MODAL ==================== -->
+  <div id="local-app-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="local-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="local-modal-title">Unlock Frontier Models Locally</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="local-app-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="local-modal-model-name" class="local-modal-highlight">
+          Gemini 4 Neon requires the PrismChat Local App
+        </p>
+        <p class="local-modal-desc">
+          On the public website, <strong>Gemini 4 Hydrogen</strong> and Flash models run free in your browser.
+          To use <strong>Gemini 4 Neon</strong>, <strong>Argon</strong>, or <strong>Carbon</strong> with your
+          <strong>Google Antigravity</strong> account, run PrismChat locally so your login stays 100% isolated on your machine.
+        </p>
+
+        <a href="/api/download-local-app" download="PrismChat-Local.zip" class="btn-primary download-cta">
+          Download PrismChat-Local.zip
+        </a>
+
+        <ol class="local-modal-steps">
+          <li>Unzip <code>PrismChat-Local.zip</code> anywhere on your computer.</li>
+          <li>Install the local runtime once: <code>pip install -r requirements-local.txt</code> (or install the <code>agy</code> CLI).</li>
+          <li>Run <code>launch-local.bat</code> (Windows) or <code>./launch-local.sh</code> (macOS/Linux) and sign in with <strong>Google Antigravity</strong>.</li>
+        </ol>
+
+        <div class="local-modal-footer">
+          <button type="button" id="unlock-paid-web-btn" class="link-btn">
+            Verify my Paid/Pro API key to unlock on web
+          </button>
+          <div id="paid-verify-status" class="auth-error hidden" role="alert" style="margin-top: 10px; text-align: left;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== PET CHARACTER STUDIO MODAL ==================== -->
+  <div id="pet-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pet-modal-title">
+    <div class="modal-card pet-modal-card">
+      <div class="modal-header">
+        <h3 id="pet-modal-title">🐾 AI Pet Characters</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="pet-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="pet-tabs" role="tablist">
+          <button type="button" class="pet-tab active" data-pet-tab="gallery" role="tab" aria-selected="true">Collection</button>
+          <button type="button" class="pet-tab" data-pet-tab="studio" role="tab" aria-selected="false">Create a pet</button>
+        </div>
+
+        <!-- Gallery Tab -->
+        <div id="pet-tab-gallery" class="pet-panel active">
+          <p class="dot-subnote">
+            Choose a companion to join your chats.
+          </p>
+          <div id="pet-gallery-grid" class="pet-gallery-grid"></div>
+        </div>
+
+        <!-- Studio Tab -->
+        <div id="pet-tab-studio" class="pet-panel">
+          <div class="pet-studio-layout">
+            <div class="pet-preview-col">
+              <div class="pet-preview-box">
+                <img id="pet-preview-gif" alt="Pet GIF preview" />
+              </div>
+              <div class="pet-anim-pills" id="pet-studio-anim-pills">
+                <button type="button" class="pet-anim-pill active" data-pet-anim="idle">Idle</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="walk">Walk</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="talk">Talk</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="think">Think</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="happy">Happy</button>
+              </div>
+              <a id="pet-download-gif-btn" class="link-btn" download="pet.gif" href="#">Download GIF ↗</a>
+            </div>
+
+            <div class="pet-form-col">
+              <div class="pet-ai-creator">
+                <div class="pet-ai-header">
+                  <label for="pet-ai-prompt-input" style="margin-bottom: 0; font-weight: 600;">✨ AI Pet Generator</label>
+                  <select id="pet-ai-style-select" class="pet-ai-style-select" aria-label="Character visual style">
+                    <option value="accurate">Realistic / Faithful</option>
+                    <option value="illustrated">Illustrated / Anime</option>
+                    <option value="render3d">3D Character</option>
+                    <option value="pixel" selected>Pixel sprite</option>
+                    <option value="stylized">Cartoon / Cute</option>
+                  </select>
+                </div>
+
+                <div id="pet-pic-dropzone" class="pet-pic-dropzone" tabindex="0" role="button" aria-label="Drop, paste, or click to add a reference picture or file">
+                  <input type="file" id="pet-ai-attachment-input" accept="image/*,.txt,.md,.json,.csv" class="hidden" />
+                  <div class="pet-pic-drop-hint">
+                    <span>🖼️ Drop, paste (Ctrl+V), or click to attach a reference picture</span>
+                  </div>
+                  <div id="pet-ai-attachment-preview" class="pet-ai-attachment-preview hidden"></div>
+                </div>
+
+                <div class="form-group" style="margin-bottom: 8px;">
+                  <textarea id="pet-ai-prompt-input" rows="3" placeholder="Describe your character or how to transform your picture... e.g. 'Turn my dog photo into a royal knight', 'Silver wolf', 'A satellite with starry eyes'"></textarea>
+                </div>
+
+                <div class="pet-prompt-chips">
+                  <button type="button" class="pet-prompt-chip" data-pet-prompt="Transform my picture into a fantasy companion">Transform my picture</button>
+                  <button type="button" class="pet-prompt-chip" data-pet-prompt="Silver wolf">Silver wolf</button>
+                  <button type="button" class="pet-prompt-chip" data-pet-prompt="A satellite with starry eyes">A satellite with starry eyes</button>
+                  <button type="button" class="pet-prompt-chip" data-pet-prompt="A sleepy jellyfish with a crown">Sleepy jellyfish</button>
+                </div>
+
+                <div class="pet-ai-controls">
+                  <button type="button" id="pet-ai-attach-btn" class="btn-secondary">📎 Attach a file</button>
+                  <button type="button" id="pet-ai-generate-btn" class="btn-primary">✨ Generate Pet</button>
+                </div>
+                <div role="status" id="pet-ai-status" class="pet-ai-status hidden"></div>
+              </div>
+
+              <div class="form-group">
+                <label for="pet-name-input">Pet Name</label>
+                <input type="text" id="pet-name-input" placeholder="e.g., Nova" value="Nova" />
+              </div>
+
+              <div class="form-group">
+                <label for="pet-personality-input">Character Personality</label>
+                <textarea id="pet-personality-input" rows="2" placeholder="How should this Pet talk and behave?">Cheerful, clever, and playful companion who helps me build cool projects.</textarea>
+              </div>
+
+              <details class="pet-advanced-details">
+                <summary>Advanced / Manual Cartoon Controls</summary>
+                <div class="pet-advanced-body">
+                  <div class="pet-form-grid">
+                    <div class="form-group">
+                      <label for="pet-species-select">Species</label>
+                      <select id="pet-species-select">
+                        <option value="cat">Cat</option>
+                        <option value="robot">Robot</option>
+                        <option value="slime">Slime</option>
+                        <option value="owl">Owl</option>
+                        <option value="fox">Fox</option>
+                        <option value="ghost">Ghost</option>
+                        <option value="alien">Alien</option>
+                        <option value="dragon">Dragon</option>
+                        <option value="custom">Custom (Anything / Emoji)</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="pet-eye-select">Eyes</label>
+                      <select id="pet-eye-select">
+                        <option value="cute">Cute</option>
+                        <option value="starry">Starry</option>
+                        <option value="happy">Happy</option>
+                        <option value="visor">Visor</option>
+                        <option value="sleepy">Sleepy</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="pet-accessory-select">Accessory</label>
+                      <select id="pet-accessory-select">
+                        <option value="none">None</option>
+                        <option value="crown">Crown</option>
+                        <option value="hat">Wizard Hat</option>
+                        <option value="headphones">Headphones</option>
+                        <option value="bow">Bow</option>
+                        <option value="halo">Halo</option>
+                        <option value="glasses">Glasses</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div id="pet-custom-row" class="pet-form-grid hidden" style="grid-template-columns: 1fr 1fr;">
+                    <div class="form-group">
+                      <label for="pet-custom-type-input">What should it be?</label>
+                      <input type="text" id="pet-custom-type-input" placeholder="Anything! e.g. Pizza slice, Cactus, Boba tea" />
+                    </div>
+                    <div class="form-group">
+                      <label for="pet-custom-emoji-input">Emoji (optional)</label>
+                      <input type="text" id="pet-custom-emoji-input" placeholder="e.g. 🍕 🌵 🧋 ✨" maxlength="8" />
+                    </div>
+                  </div>
+
+                  <div class="pet-colors-row">
+                    <label>Primary <input type="color" id="pet-color-primary" value="#60a5fa" /></label>
+                    <label>Secondary <input type="color" id="pet-color-secondary" value="#c4b5fd" /></label>
+                    <label>Accent <input type="color" id="pet-color-accent" value="#f472b6" /></label>
+                  </div>
+
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label for="pet-gif-upload">Or upload your own .GIF (optional)</label>
+                    <input type="file" id="pet-gif-upload" accept="image/gif,image/*" />
+                  </div>
+                </div>
+              </details>
+
+              <button type="button" id="pet-save-btn" class="btn-primary">Save &amp; Use Pet</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="pet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
