@@ -51,6 +51,7 @@ LOCAL_BUNDLE_FILES = [
     "styles.css",
     "pet.js",
     "pet-agent.js",
+    "prismbot-router.js",
     "prismbot-inference.js",
     "prismbot.js",
     "app.js",
