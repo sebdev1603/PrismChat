@@ -51,6 +51,7 @@ LOCAL_BUNDLE_FILES = [
     "styles.css",
     "pet.js",
     "pet-agent.js",
+    "prismbot-inference.js",
     "prismbot.js",
     "app.js",
     "launch-local.bat",
