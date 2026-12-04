@@ -1,6 +1,7 @@
 /* ==========================================================================
-   PrismBot 1.0 — Independent Built-In AI Model
-   Deep File Intelligence + Live Web Navigator + Trained Day-to-Day Assistant
+   PrismBot 2.0 — Independent Built-In AI Model
+   Semantic NLP + Multi-Turn Memory + Algebra/Units/Date/Finance Engine +
+   Deep File Intelligence + Live Web Navigator + Code Synthesis & Knowledge
    Runs 100% independently of Gemini, OpenAI, OpenRouter, or external LLM keys.
    ========================================================================== */
 
@@ -23,47 +24,121 @@
     'among', 'and', 'or', 'but', 'if', 'then', 'else', 'when', 'where', 'why', 'how',
     'what', 'which', 'who', 'whom', 'this', 'that', 'these', 'those', 'i', 'me', 'my',
     'we', 'our', 'you', 'your', 'it', 'its', 'they', 'them', 'their', 'please', 'tell',
+    'give', 'show', 'explain', 'help', 'want', 'need', 'make', 'get', 'use', 'using',
   ]);
 
-  function tokenizeKeywords(text) {
+  // -------------------- Semantic NLP & Stemming --------------------
+  function normalizeToken(word) {
+    let w = String(word || '').toLowerCase().trim();
+    if (w.length <= 3) return w;
+    if (w.endsWith('ies') && w.length > 4) return w.slice(0, -3) + 'y';
+    if (w.endsWith('tion') && w.length > 6) return w.slice(0, -4);
+    if (w.endsWith('ment') && w.length > 6) return w.slice(0, -4);
+    if (w.endsWith('ing') && w.length > 5) return w.slice(0, -3);
+    if (w.endsWith('ed') && w.length > 4) return w.slice(0, -2);
+    if (w.endsWith('ly') && w.length > 4) return w.slice(0, -2);
+    if (w.endsWith('es') && w.length > 4 && !w.endsWith('ses')) return w.slice(0, -2);
+    if (w.endsWith('s') && !w.endsWith('ss') && w.length > 3) return w.slice(0, -1);
+    return w;
+  }
+
+  function tokenizeRaw(text) {
     return (String(text || '').toLowerCase().match(/[a-z0-9_+#.-]{2,}/g) || []).filter(
       (w) => !STOPWORDS.has(w)
     );
   }
 
+  function tokenizeKeywords(text) {
+    const raw = tokenizeRaw(text);
+    const out = [];
+    for (const w of raw) {
+      out.push(normalizeToken(w));
+    }
+    return out;
+  }
+
+  function getBigrams(tokens) {
+    const out = [];
+    for (let i = 0; i < tokens.length - 1; i++) {
+      out.push(`${tokens[i]} ${tokens[i + 1]}`);
+    }
+    return out;
+  }
+
   function scoreOverlap(queryTokens, candidateText) {
     if (!queryTokens.length || !candidateText) return 0;
-    const candTokens = tokenizeKeywords(candidateText);
-    if (!candTokens.length) return 0;
-    const candSet = new Set(candTokens);
+    const candRaw = tokenizeRaw(candidateText);
+    const candStem = candRaw.map(normalizeToken);
+    if (!candStem.length) return 0;
+
+    const candSet = new Set(candStem);
+    const qStem = queryTokens.map(normalizeToken);
     let hits = 0;
-    for (const qt of queryTokens) {
+    for (const qt of qStem) {
       if (candSet.has(qt)) hits++;
     }
-    return hits / Math.sqrt(queryTokens.length * Math.max(1, candSet.size));
+    const base = hits / Math.sqrt(qStem.length * Math.max(1, candSet.size));
+
+    // Bigram phrase boost
+    let bigramBonus = 0;
+    if (qStem.length >= 2 && candStem.length >= 2) {
+      const candBigrams = new Set(getBigrams(candStem));
+      for (const bg of getBigrams(qStem)) {
+        if (candBigrams.has(bg)) bigramBonus += 0.25;
+      }
+    }
+    return base + Math.min(0.5, bigramBonus);
   }
 
   // -------------------- Scientific Math & Stats Evaluator --------------------
-  const MATH_CONSTANTS = { pi: Math.PI, e: Math.E };
-  const MATH_FUNCS = {
-    sqrt: Math.sqrt,
-    sin: Math.sin,
-    cos: Math.cos,
-    tan: Math.tan,
-    abs: Math.abs,
-    round: Math.round,
-    floor: Math.floor,
-    ceil: Math.ceil,
-    log: Math.log10,
-    ln: Math.log,
+  const MATH_CONSTANTS = {
+    pi: Math.PI,
+    e: Math.E,
+    tau: Math.PI * 2,
+    phi: (1 + Math.sqrt(5)) / 2,
   };
 
-  function evaluateMathExpression(expr) {
-    const cleaned = String(expr || '').replace(/,/g, '').trim();
-    if (!cleaned || cleaned.length > 160) return null;
-    if (!/^[a-zA-Z0-9+\-*/%^().\s]+$/.test(cleaned)) return null;
+  const MATH_FUNCS = {
+    sqrt: { fn: Math.sqrt, arity: 1 },
+    cbrt: { fn: Math.cbrt, arity: 1 },
+    sin: { fn: Math.sin, arity: 1 },
+    cos: { fn: Math.cos, arity: 1 },
+    tan: { fn: Math.tan, arity: 1 },
+    asin: { fn: Math.asin, arity: 1 },
+    acos: { fn: Math.acos, arity: 1 },
+    atan: { fn: Math.atan, arity: 1 },
+    abs: { fn: Math.abs, arity: 1 },
+    round: { fn: Math.round, arity: 1 },
+    floor: { fn: Math.floor, arity: 1 },
+    ceil: { fn: Math.ceil, arity: 1 },
+    log: { fn: Math.log10, arity: 1 },
+    log2: { fn: Math.log2, arity: 1 },
+    ln: { fn: Math.log, arity: 1 },
+    exp: { fn: Math.exp, arity: 1 },
+    pow: { fn: Math.pow, arity: 2 },
+    min: { fn: (...args) => Math.min(...args), arity: -1 },
+    max: { fn: (...args) => Math.max(...args), arity: -1 },
+  };
 
-    const tokens = [];
+  function factorial(n) {
+    if (!Number.isInteger(n) || n < 0 || n > 170) throw new Error('Invalid factorial');
+    let res = 1;
+    for (let i = 2; i <= n; i++) res *= i;
+    return res;
+  }
+
+  function evaluateMathExpression(expr) {
+    const cleaned = String(expr || '').replace(/,/g, (m, offset, str) => {
+      // Preserve commas used as function argument separators; strip thousands separators like 1,000
+      const prev = str[offset - 1];
+      const next = str.slice(offset + 1, offset + 4);
+      if (/\d/.test(prev) && /^\d{3}(?!\d)/.test(next)) return '';
+      return ',';
+    }).trim();
+    if (!cleaned || cleaned.length > 220) return null;
+    if (!/^[a-zA-Z0-9+\-*/%^!(),.\s]+$/.test(cleaned)) return null;
+
+    const rawTokens = [];
     let i = 0;
     while (i < cleaned.length) {
       const ch = cleaned[i];
@@ -76,30 +151,50 @@
         while (i < cleaned.length && /[0-9.]/.test(cleaned[i])) numStr += cleaned[i++];
         const val = Number(numStr);
         if (!Number.isFinite(val)) return null;
-        tokens.push({ type: 'num', value: val });
+        rawTokens.push({ type: 'num', value: val });
         continue;
       }
       if (/[a-zA-Z]/.test(ch)) {
         let ident = '';
-        while (i < cleaned.length && /[a-zA-Z]/.test(cleaned[i])) ident += cleaned[i++];
+        while (i < cleaned.length && /[a-zA-Z0-9]/.test(cleaned[i])) ident += cleaned[i++];
         const lower = ident.toLowerCase();
         if (Object.hasOwn(MATH_CONSTANTS, lower)) {
-          tokens.push({ type: 'num', value: MATH_CONSTANTS[lower] });
+          rawTokens.push({ type: 'num', value: MATH_CONSTANTS[lower] });
         } else if (Object.hasOwn(MATH_FUNCS, lower)) {
-          tokens.push({ type: 'fn', value: lower });
+          rawTokens.push({ type: 'fn', value: lower });
         } else {
           return null;
         }
         continue;
       }
-      if ('+-*/%^()'.includes(ch)) {
-        tokens.push({ type: 'op', value: ch });
+      if ('+-*/%^!(),'.includes(ch)) {
+        rawTokens.push({ type: 'op', value: ch });
         i++;
         continue;
       }
       return null;
     }
-    if (!tokens.length) return null;
+    if (!rawTokens.length) return null;
+
+    // Insert implicit multiplication: 2(3+4), (2)(3), 3pi, 2sqrt(9), 3!(2)
+    const tokens = [];
+    for (let k = 0; k < rawTokens.length; k++) {
+      const prev = rawTokens[k - 1];
+      const cur = rawTokens[k];
+      if (prev) {
+        const prevCanEnd =
+          prev.type === 'num' ||
+          (prev.type === 'op' && (prev.value === ')' || prev.value === '!'));
+        const curCanStart =
+          cur.type === 'num' ||
+          cur.type === 'fn' ||
+          (cur.type === 'op' && cur.value === '(');
+        if (prevCanEnd && curCanStart) {
+          tokens.push({ type: 'op', value: '*' });
+        }
+      }
+      tokens.push(cur);
+    }
 
     let pos = 0;
     const peek = () => tokens[pos];
@@ -147,7 +242,16 @@
         const val = parseUnary();
         return op === '-' ? -val : val;
       }
-      return parsePrimary();
+      return parsePostfix();
+    }
+
+    function parsePostfix() {
+      let val = parsePrimary();
+      while (peek()?.type === 'op' && peek().value === '!') {
+        consume();
+        val = factorial(val);
+      }
+      return val;
     }
 
     function parsePrimary() {
@@ -159,12 +263,22 @@
       }
       if (tok.type === 'fn') {
         const fnName = consume().value;
+        const spec = MATH_FUNCS[fnName];
         if (peek()?.type !== 'op' || peek().value !== '(') throw new Error('Expected (');
         consume();
-        const arg = parseExpr();
+        const args = [];
+        if (peek()?.type !== 'op' || peek().value !== ')') {
+          args.push(parseExpr());
+          while (peek()?.type === 'op' && peek().value === ',') {
+            consume();
+            args.push(parseExpr());
+          }
+        }
         if (peek()?.type !== 'op' || peek().value !== ')') throw new Error('Expected )');
         consume();
-        return MATH_FUNCS[fnName](arg);
+        if (spec.arity === -1 && args.length < 1) throw new Error('Expected at least 1 arg');
+        if (spec.arity >= 0 && args.length !== spec.arity) throw new Error('Wrong arg count');
+        return spec.fn(...args);
       }
       if (tok.type === 'op' && tok.value === '(') {
         consume();
@@ -185,43 +299,461 @@
     }
   }
 
-  // -------------------- Unit Converter, Stats & Date Tools --------------------
-  const UNIT_CONVERSIONS = [
-    { from: /^(km|kilometers?|kilometres?)$/i, to: /^(mi|miles?)$/i, fn: (v) => v * 0.621371, label: ['km', 'mi'] },
-    { from: /^(mi|miles?)$/i, to: /^(km|kilometers?|kilometres?)$/i, fn: (v) => v * 1.60934, label: ['mi', 'km'] },
-    { from: /^(m|meters?|metres?)$/i, to: /^(ft|feet|foot)$/i, fn: (v) => v * 3.28084, label: ['m', 'ft'] },
-    { from: /^(ft|feet|foot)$/i, to: /^(m|meters?|metres?)$/i, fn: (v) => v * 0.3048, label: ['ft', 'm'] },
-    { from: /^(cm|centimeters?|centimetres?)$/i, to: /^(in|inch|inches)$/i, fn: (v) => v * 0.393701, label: ['cm', 'in'] },
-    { from: /^(in|inch|inches)$/i, to: /^(cm|centimeters?|centimetres?)$/i, fn: (v) => v * 2.54, label: ['in', 'cm'] },
-    { from: /^(kg|kilograms?)$/i, to: /^(lb|lbs|pounds?)$/i, fn: (v) => v * 2.20462, label: ['kg', 'lbs'] },
-    { from: /^(lb|lbs|pounds?)$/i, to: /^(kg|kilograms?)$/i, fn: (v) => v * 0.453592, label: ['lbs', 'kg'] },
-    { from: /^(g|grams?)$/i, to: /^(oz|ounces?)$/i, fn: (v) => v * 0.035274, label: ['g', 'oz'] },
-    { from: /^(oz|ounces?)$/i, to: /^(g|grams?)$/i, fn: (v) => v * 28.3495, label: ['oz', 'g'] },
-    { from: /^(c|celsius)$/i, to: /^(f|fahrenheit)$/i, fn: (v) => (v * 9) / 5 + 32, label: ['°C', '°F'] },
-    { from: /^(f|fahrenheit)$/i, to: /^(c|celsius)$/i, fn: (v) => ((v - 32) * 5) / 9, label: ['°F', '°C'] },
-    { from: /^(gb|gigabytes?)$/i, to: /^(mb|megabytes?)$/i, fn: (v) => v * 1024, label: ['GB', 'MB'] },
-    { from: /^(mb|megabytes?)$/i, to: /^(gb|gigabytes?)$/i, fn: (v) => v / 1024, label: ['MB', 'GB'] },
-    { from: /^(tb|terabytes?)$/i, to: /^(gb|gigabytes?)$/i, fn: (v) => v * 1024, label: ['TB', 'GB'] },
-    { from: /^(l|liters?|litres?)$/i, to: /^(gal|gallons?)$/i, fn: (v) => v * 0.264172, label: ['L', 'gal'] },
-    { from: /^(gal|gallons?)$/i, to: /^(l|liters?|litres?)$/i, fn: (v) => v * 3.78541, label: ['gal', 'L'] },
-    { from: /^(mph)$/i, to: /^(kph|kmh|km\/h)$/i, fn: (v) => v * 1.60934, label: ['mph', 'km/h'] },
-    { from: /^(kph|kmh|km\/h)$/i, to: /^(mph)$/i, fn: (v) => v * 0.621371, label: ['km/h', 'mph'] },
-  ];
+  function maskNonMathTokens(text) {
+    return String(text || '')
+      .replace(/\b\d{4}-\d{2}-\d{2}\b/g, (m) => ' '.repeat(m.length))
+      .replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, (m) => ' '.repeat(m.length))
+      .replace(/\bv?\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?\b/g, (m) => ' '.repeat(m.length))
+      .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, (m) => ' '.repeat(m.length));
+  }
 
-  function runLocalTools(userText) {
+  function extractMathExpressions(text) {
+    const masked = maskNonMathTokens(text);
+    const fnPattern = '(?:sqrt|cbrt|asin|acos|atan|sin|cos|tan|abs|round|floor|ceil|log2|log|ln|exp|pow|min|max|pi|tau|phi|e)';
+    const exprRegex = new RegExp(
+      `(?:${fnPattern}\\s*\\([^()]+(?:\\([^()]*\\)[^()]*)*\\)|[0-9(+-])(?:[0-9a-zA-Z+\\-*/%^!(),.\\s])*`,
+      'gi'
+    );
+    const matches = masked.match(exprRegex) || [];
+    const results = [];
+    for (const rawCand of matches) {
+      const cand = rawCand.replace(/[+\-*/%^,.\s]+$/, '').trim();
+      if (!cand || cand.length < 2) continue;
+      const hasOpOrFn = /[+\-*/%^!]/.test(cand) || new RegExp(`\\b${fnPattern}\\s*\\(`, 'i').test(cand);
+      if (!hasOpOrFn) continue;
+      // Avoid plain hyphenated words or single negative numbers without operators
+      if (/^-\d+(?:\.\d+)?$/.test(cand)) continue;
+      const val = evaluateMathExpression(cand);
+      if (val !== null) {
+        results.push({ expr: cand, value: val });
+      }
+    }
+    return results;
+  }
+
+  // -------------------- Algebra & Equation Solver --------------------
+  function parseLinearSide(sideStr) {
+    // Parse an expression in x like "2x + 5 - x + 3" -> { coef, constant }
+    const s = sideStr.replace(/\s+/g, '').replace(/-/g, '+-');
+    const terms = s.split('+').filter(Boolean);
+    let coef = 0;
+    let constant = 0;
+    for (const term of terms) {
+      if (term.toLowerCase().includes('x')) {
+        const m = term.match(/^([+-]?\d*(?:\.\d+)?)\*?x$/i);
+        if (!m) return null;
+        const cStr = m[1];
+        const c = cStr === '' || cStr === '+' ? 1 : cStr === '-' ? -1 : Number(cStr);
+        if (!Number.isFinite(c)) return null;
+        coef += c;
+      } else {
+        const n = Number(term);
+        if (!Number.isFinite(n)) return null;
+        constant += n;
+      }
+    }
+    return { coef, constant };
+  }
+
+  function parseQuadraticSide(sideStr) {
+    const s = sideStr.replace(/\s+/g, '').replace(/-/g, '+-');
+    const terms = s.split('+').filter(Boolean);
+    let a = 0;
+    let b = 0;
+    let c = 0;
+    for (const term of terms) {
+      if (/x\^2/i.test(term)) {
+        const m = term.match(/^([+-]?\d*(?:\.\d+)?)\*?x\^2$/i);
+        if (!m) return null;
+        const v = m[1] === '' || m[1] === '+' ? 1 : m[1] === '-' ? -1 : Number(m[1]);
+        if (!Number.isFinite(v)) return null;
+        a += v;
+      } else if (/x/i.test(term)) {
+        const m = term.match(/^([+-]?\d*(?:\.\d+)?)\*?x$/i);
+        if (!m) return null;
+        const v = m[1] === '' || m[1] === '+' ? 1 : m[1] === '-' ? -1 : Number(m[1]);
+        if (!Number.isFinite(v)) return null;
+        b += v;
+      } else {
+        const n = Number(term);
+        if (!Number.isFinite(n)) return null;
+        c += n;
+      }
+    }
+    return { a, b, c };
+  }
+
+  function solveEquation(text) {
+    const eqMatch = String(text || '').match(/(?:solve\s+)?([0-9xX+\-*/^().\s]+=[0-9xX+\-*/^().\s]+)/);
+    if (!eqMatch) return null;
+    const rawEq = eqMatch[1].trim();
+    const parts = rawEq.split('=');
+    if (parts.length !== 2) return null;
+    const [lhsStr, rhsStr] = parts;
+    if (!/x/i.test(rawEq)) return null;
+
+    const round4 = (n) => Math.round(n * 10000) / 10000;
+
+    if (/x\^2/i.test(rawEq)) {
+      const L = parseQuadraticSide(lhsStr);
+      const R = parseQuadraticSide(rhsStr);
+      if (!L || !R) return null;
+      const a = L.a - R.a;
+      const b = L.b - R.b;
+      const c = L.c - R.c;
+      if (a === 0) {
+        if (b === 0) return null;
+        const x = round4(-c / b);
+        return {
+          equation: rawEq,
+          solution: `x = ${x}`,
+          steps: `Rearranging gives \`${b}x + ${c} = 0\`, so \`x = ${x}\`.`,
+        };
+      }
+      const disc = b * b - 4 * a * c;
+      if (disc > 0) {
+        const x1 = round4((-b + Math.sqrt(disc)) / (2 * a));
+        const x2 = round4((-b - Math.sqrt(disc)) / (2 * a));
+        return {
+          equation: rawEq,
+          solution: `x = ${x1} or x = ${x2}`,
+          steps: `Standard form: \`${a}x² + ${b}x + ${c} = 0\`, discriminant Δ = \`${round4(disc)}\` > 0 → two real roots: \`x₁ = ${x1}\`, \`x₂ = ${x2}\`.`,
+        };
+      } else if (disc === 0) {
+        const x = round4(-b / (2 * a));
+        return {
+          equation: rawEq,
+          solution: `x = ${x} (double root)`,
+          steps: `Standard form: \`${a}x² + ${b}x + ${c} = 0\`, discriminant Δ = \`0\` → \`x = ${x}\`.`,
+        };
+      } else {
+        const real = round4(-b / (2 * a));
+        const imag = round4(Math.sqrt(-disc) / (2 * a));
+        return {
+          equation: rawEq,
+          solution: `x = ${real} ± ${imag}i`,
+          steps: `Standard form: \`${a}x² + ${b}x + ${c} = 0\`, discriminant Δ = \`${round4(disc)}\` < 0 → complex roots: \`${real} ± ${imag}i\`.`,
+        };
+      }
+    }
+
+    const L = parseLinearSide(lhsStr);
+    const R = parseLinearSide(rhsStr);
+    if (!L || !R) return null;
+    const coef = L.coef - R.coef;
+    const rhsVal = R.constant - L.constant;
+    if (coef === 0) {
+      return {
+        equation: rawEq,
+        solution: rhsVal === 0 ? 'Infinite solutions (identity)' : 'No solution',
+        steps: rhsVal === 0 ? 'Both sides simplify identically.' : `Simplifies to \`0 = ${rhsVal}\`, which is impossible.`,
+      };
+    }
+    const x = round4(rhsVal / coef);
+    return {
+      equation: rawEq,
+      solution: `x = ${x}`,
+      steps: `Collect x terms and constants: \`${coef}x = ${rhsVal}\` → \`x = ${rhsVal} / ${coef} = ${x}\`.`,
+    };
+  }
+
+  // -------------------- Universal Dimensional Unit Converter --------------------
+  const UNIT_REGISTRY = {
+    // Length (base: meter)
+    mm: { dim: 'length', factor: 0.001, label: 'mm' },
+    millimeter: { dim: 'length', factor: 0.001, label: 'mm' },
+    millimeters: { dim: 'length', factor: 0.001, label: 'mm' },
+    cm: { dim: 'length', factor: 0.01, label: 'cm' },
+    centimeter: { dim: 'length', factor: 0.01, label: 'cm' },
+    centimeters: { dim: 'length', factor: 0.01, label: 'cm' },
+    m: { dim: 'length', factor: 1, label: 'm' },
+    meter: { dim: 'length', factor: 1, label: 'm' },
+    meters: { dim: 'length', factor: 1, label: 'm' },
+    metre: { dim: 'length', factor: 1, label: 'm' },
+    metres: { dim: 'length', factor: 1, label: 'm' },
+    km: { dim: 'length', factor: 1000, label: 'km' },
+    kilometer: { dim: 'length', factor: 1000, label: 'km' },
+    kilometers: { dim: 'length', factor: 1000, label: 'km' },
+    in: { dim: 'length', factor: 0.0254, label: 'in' },
+    inch: { dim: 'length', factor: 0.0254, label: 'in' },
+    inches: { dim: 'length', factor: 0.0254, label: 'in' },
+    ft: { dim: 'length', factor: 0.3048, label: 'ft' },
+    foot: { dim: 'length', factor: 0.3048, label: 'ft' },
+    feet: { dim: 'length', factor: 0.3048, label: 'ft' },
+    yd: { dim: 'length', factor: 0.9144, label: 'yd' },
+    yard: { dim: 'length', factor: 0.9144, label: 'yd' },
+    yards: { dim: 'length', factor: 0.9144, label: 'yd' },
+    mi: { dim: 'length', factor: 1609.344, label: 'mi' },
+    mile: { dim: 'length', factor: 1609.344, label: 'mi' },
+    miles: { dim: 'length', factor: 1609.344, label: 'mi' },
+
+    // Mass (base: gram)
+    mg: { dim: 'mass', factor: 0.001, label: 'mg' },
+    g: { dim: 'mass', factor: 1, label: 'g' },
+    gram: { dim: 'mass', factor: 1, label: 'g' },
+    grams: { dim: 'mass', factor: 1, label: 'g' },
+    kg: { dim: 'mass', factor: 1000, label: 'kg' },
+    kilogram: { dim: 'mass', factor: 1000, label: 'kg' },
+    kilograms: { dim: 'mass', factor: 1000, label: 'kg' },
+    oz: { dim: 'mass', factor: 28.349523125, label: 'oz' },
+    ounce: { dim: 'mass', factor: 28.349523125, label: 'oz' },
+    ounces: { dim: 'mass', factor: 28.349523125, label: 'oz' },
+    lb: { dim: 'mass', factor: 453.59237, label: 'lbs' },
+    lbs: { dim: 'mass', factor: 453.59237, label: 'lbs' },
+    pound: { dim: 'mass', factor: 453.59237, label: 'lbs' },
+    pounds: { dim: 'mass', factor: 453.59237, label: 'lbs' },
+
+    // Volume (base: liter)
+    ml: { dim: 'volume', factor: 0.001, label: 'mL' },
+    l: { dim: 'volume', factor: 1, label: 'L' },
+    liter: { dim: 'volume', factor: 1, label: 'L' },
+    liters: { dim: 'volume', factor: 1, label: 'L' },
+    litre: { dim: 'volume', factor: 1, label: 'L' },
+    litres: { dim: 'volume', factor: 1, label: 'L' },
+    cup: { dim: 'volume', factor: 0.236588, label: 'cups' },
+    cups: { dim: 'volume', factor: 0.236588, label: 'cups' },
+    gal: { dim: 'volume', factor: 3.785411784, label: 'gal' },
+    gallon: { dim: 'volume', factor: 3.785411784, label: 'gal' },
+    gallons: { dim: 'volume', factor: 3.785411784, label: 'gal' },
+
+    // Speed (base: m/s)
+    'm/s': { dim: 'speed', factor: 1, label: 'm/s' },
+    mps: { dim: 'speed', factor: 1, label: 'm/s' },
+    kph: { dim: 'speed', factor: 1 / 3.6, label: 'km/h' },
+    kmh: { dim: 'speed', factor: 1 / 3.6, label: 'km/h' },
+    'km/h': { dim: 'speed', factor: 1 / 3.6, label: 'km/h' },
+    mph: { dim: 'speed', factor: 0.44704, label: 'mph' },
+    knot: { dim: 'speed', factor: 0.514444, label: 'knots' },
+    knots: { dim: 'speed', factor: 0.514444, label: 'knots' },
+
+    // Data (base: bytes)
+    b: { dim: 'data', factor: 1, label: 'B' },
+    byte: { dim: 'data', factor: 1, label: 'B' },
+    bytes: { dim: 'data', factor: 1, label: 'B' },
+    kb: { dim: 'data', factor: 1024, label: 'KB' },
+    mb: { dim: 'data', factor: 1024 ** 2, label: 'MB' },
+    megabyte: { dim: 'data', factor: 1024 ** 2, label: 'MB' },
+    megabytes: { dim: 'data', factor: 1024 ** 2, label: 'MB' },
+    gb: { dim: 'data', factor: 1024 ** 3, label: 'GB' },
+    gigabyte: { dim: 'data', factor: 1024 ** 3, label: 'GB' },
+    gigabytes: { dim: 'data', factor: 1024 ** 3, label: 'GB' },
+    tb: { dim: 'data', factor: 1024 ** 4, label: 'TB' },
+    terabyte: { dim: 'data', factor: 1024 ** 4, label: 'TB' },
+    terabytes: { dim: 'data', factor: 1024 ** 4, label: 'TB' },
+
+    // Time (base: second)
+    s: { dim: 'time', factor: 1, label: 's' },
+    sec: { dim: 'time', factor: 1, label: 's' },
+    second: { dim: 'time', factor: 1, label: 's' },
+    seconds: { dim: 'time', factor: 1, label: 's' },
+    min: { dim: 'time', factor: 60, label: 'min' },
+    minute: { dim: 'time', factor: 60, label: 'min' },
+    minutes: { dim: 'time', factor: 60, label: 'min' },
+    hr: { dim: 'time', factor: 3600, label: 'hr' },
+    hrs: { dim: 'time', factor: 3600, label: 'hr' },
+    hour: { dim: 'time', factor: 3600, label: 'hr' },
+    hours: { dim: 'time', factor: 3600, label: 'hr' },
+    day: { dim: 'time', factor: 86400, label: 'days' },
+    days: { dim: 'time', factor: 86400, label: 'days' },
+    week: { dim: 'time', factor: 604800, label: 'weeks' },
+    weeks: { dim: 'time', factor: 604800, label: 'weeks' },
+
+    // Energy (base: joule)
+    j: { dim: 'energy', factor: 1, label: 'J' },
+    kj: { dim: 'energy', factor: 1000, label: 'kJ' },
+    cal: { dim: 'energy', factor: 4.184, label: 'cal' },
+    kcal: { dim: 'energy', factor: 4184, label: 'kcal' },
+    kwh: { dim: 'energy', factor: 3600000, label: 'kWh' },
+  };
+
+  function normalizeTempUnit(u) {
+    const l = u.toLowerCase();
+    if (l === 'c' || l === 'celsius' || l === 'centigrade') return 'c';
+    if (l === 'f' || l === 'fahrenheit') return 'f';
+    if (l === 'k' || l === 'kelvin') return 'k';
+    return '';
+  }
+
+  function convertSingleUnit(val, fromRaw, toRaw) {
+    const fTemp = normalizeTempUnit(fromRaw);
+    const tTemp = normalizeTempUnit(toRaw);
+    if (fTemp && tTemp) {
+      let cVal = val;
+      if (fTemp === 'f') cVal = ((val - 32) * 5) / 9;
+      else if (fTemp === 'k') cVal = val - 273.15;
+      let out = cVal;
+      if (tTemp === 'f') out = (cVal * 9) / 5 + 32;
+      else if (tTemp === 'k') out = cVal + 273.15;
+      const lbl = { c: '°C', f: '°F', k: 'K' };
+      return `${val} ${lbl[fTemp]} = ${Math.round(out * 10000) / 10000} ${lbl[tTemp]}`;
+    }
+    const fSpec = UNIT_REGISTRY[fromRaw.toLowerCase()];
+    const tSpec = UNIT_REGISTRY[toRaw.toLowerCase()];
+    if (fSpec && tSpec && fSpec.dim === tSpec.dim) {
+      const out = (val * fSpec.factor) / tSpec.factor;
+      return `${val} ${fSpec.label} = ${Math.round(out * 10000) / 10000} ${tSpec.label}`;
+    }
+    return null;
+  }
+
+  // -------------------- Number Theory & Base Conversions --------------------
+  function isPrime(n) {
+    if (!Number.isInteger(n) || n < 2) return false;
+    if (n === 2 || n === 3) return true;
+    if (n % 2 === 0 || n % 3 === 0) return false;
+    for (let i = 5; i * i <= n; i += 6) {
+      if (n % i === 0 || n % (i + 2) === 0) return false;
+    }
+    return true;
+  }
+
+  function primeFactors(n) {
+    const factors = [];
+    let d = 2;
+    let rem = n;
+    while (d * d <= rem) {
+      while (rem % d === 0) {
+        factors.push(d);
+        rem /= d;
+      }
+      d++;
+    }
+    if (rem > 1) factors.push(rem);
+    return factors;
+  }
+
+  function gcd(a, b) {
+    a = Math.abs(a);
+    b = Math.abs(b);
+    while (b) [a, b] = [b, a % b];
+    return a;
+  }
+
+  // -------------------- Date & Timestamp Calculator --------------------
+  function parseFlexibleDate(str) {
+    const s = String(str || '').trim();
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) {
+      const d = new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])));
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    const parsed = new Date(s);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  function formatDateNice(d) {
+    return d.toLocaleDateString('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      timeZone: 'UTC',
+    });
+  }
+
+  // -------------------- Local Tools Engine --------------------
+  function runLocalTools(userText, history = []) {
     const text = (userText || '').trim();
     const notes = [];
 
-    const offsetFuture = text.match(/\bin\s+(\d{1,4})\s+days?\b/i);
-    const offsetPast = text.match(/\b(\d{1,4})\s+days?\s+ago\b/i);
+    // 0. Follow-up arithmetic on previous numeric result ("now multiply by 2", "add 15 to that", "double it")
+    if (Array.isArray(history) && history.length > 0 && text.length < 70) {
+      const lastBot = [...history].reverse().find((m) => m.role === 'assistant')?.text || '';
+      const lastNumMatch = lastBot.match(/(?:=|is|→)\s*\$?(-?\d+(?:,\d{3})*(?:\.\d+)?)/);
+      if (lastNumMatch) {
+        const prevVal = Number(lastNumMatch[1].replace(/,/g, ''));
+        if (Number.isFinite(prevVal)) {
+          let nextVal = null;
+          let desc = '';
+          const mulM = text.match(/\b(?:multiply|times)\s+(?:that|it|result)?\s*(?:by\s+)?(-?\d+(?:\.\d+)?)/i);
+          const divM = text.match(/\b(?:divide)\s+(?:that|it|result)?\s*(?:by\s+)?(-?\d+(?:\.\d+)?)/i);
+          const addM = text.match(/\b(?:add|plus)\s+(-?\d+(?:\.\d+)?)(?:\s+to\s+(?:that|it))?/i);
+          const subM = text.match(/\b(?:subtract|minus)\s+(-?\d+(?:\.\d+)?)(?:\s+from\s+(?:that|it))?/i);
+          if (mulM) {
+            const k = Number(mulM[1]);
+            nextVal = prevVal * k;
+            desc = `${prevVal} × ${k}`;
+          } else if (divM && Number(divM[1]) !== 0) {
+            const k = Number(divM[1]);
+            nextVal = prevVal / k;
+            desc = `${prevVal} ÷ ${k}`;
+          } else if (addM) {
+            const k = Number(addM[1]);
+            nextVal = prevVal + k;
+            desc = `${prevVal} + ${k}`;
+          } else if (subM) {
+            const k = Number(subM[1]);
+            nextVal = prevVal - k;
+            desc = `${prevVal} - ${k}`;
+          } else if (/\bdouble\s+(?:it|that)\b/i.test(text)) {
+            nextVal = prevVal * 2;
+            desc = `${prevVal} × 2`;
+          } else if (/\bhalf\s+(?:of\s+)?(?:it|that)\b|\bhalve\s+(?:it|that)\b/i.test(text)) {
+            nextVal = prevVal / 2;
+            desc = `${prevVal} ÷ 2`;
+          } else if (/\bsquare\s+(?:it|that)\b/i.test(text)) {
+            nextVal = prevVal * prevVal;
+            desc = `${prevVal}²`;
+          }
+          if (nextVal !== null) {
+            notes.push({
+              tool: 'Calculator (Follow-up)',
+              result: `${desc} = ${Math.round(nextVal * 1e10) / 1e10}`,
+            });
+            return notes;
+          }
+        }
+      }
+    }
+
+    // 1. Date & Timestamp tools
+    const betweenM = text.match(/\bdays?\s+between\s+([A-Za-z0-9,\-\/ ]{4,24}?)\s+and\s+([A-Za-z0-9,\-\/ ]{4,24}?)(?:\?|$)/i);
+    if (betweenM) {
+      const d1 = parseFlexibleDate(betweenM[1]);
+      const d2 = parseFlexibleDate(betweenM[2]);
+      if (d1 && d2) {
+        const diffDays = Math.round(Math.abs(d2.getTime() - d1.getTime()) / 86400000);
+        notes.push({ tool: 'Date Calculator', result: `${diffDays} day(s) between ${formatDateNice(d1)} and ${formatDateNice(d2)}` });
+      }
+    }
+
+    const untilM = text.match(/\b(?:days?|time)\s+(until|to|since|from)\s+([A-Za-z0-9,\-\/ ]{4,24}?)(?:\?|$)/i);
+    if (untilM && !betweenM) {
+      const target = parseFlexibleDate(untilM[2]);
+      if (target) {
+        const now = new Date();
+        const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+        const targetUtc = Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate());
+        const diffDays = Math.round((targetUtc - todayUtc) / 86400000);
+        const absDays = Math.abs(diffDays);
+        const rel = diffDays === 0 ? 'That is today!' : diffDays > 0 ? `${absDays} day(s) from today` : `${absDays} day(s) ago`;
+        notes.push({ tool: 'Date Calculator', result: `${formatDateNice(target)} → ${rel}` });
+      }
+    }
+
+    const dowM = text.match(/\bwhat\s+day\s+(?:of\s+the\s+week\s+)?(?:was|is|will\s+be)\s+([A-Za-z0-9,\-\/ ]{4,24}?)(?:\?|$)/i);
+    if (dowM) {
+      const d = parseFlexibleDate(dowM[1]);
+      if (d) {
+        notes.push({ tool: 'Date Calculator', result: `${formatDateNice(d)}` });
+      }
+    }
+
+    const offsetFuture = text.match(/\bin\s+(\d{1,4})\s+(days?|weeks?|months?)\b/i);
+    const offsetPast = text.match(/\b(\d{1,4})\s+(days?|weeks?|months?)\s+ago\b/i);
     if (offsetFuture || offsetPast) {
-      const delta = offsetFuture ? Number(offsetFuture[1]) : -Number(offsetPast[1]);
-      const d = new Date(Date.now() + delta * 86400000);
+      const n = Number((offsetFuture || offsetPast)[1]);
+      const unit = (offsetFuture || offsetPast)[2].toLowerCase();
+      const sign = offsetFuture ? 1 : -1;
+      const d = new Date();
+      if (unit.startsWith('week')) d.setDate(d.getDate() + sign * n * 7);
+      else if (unit.startsWith('month')) d.setMonth(d.getMonth() + sign * n);
+      else d.setDate(d.getDate() + sign * n);
       notes.push({
         tool: 'Date Calculator',
         result: d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }),
       });
-    } else if (/\b(what\s+(?:day|date|time)|today'?s\s+date|current\s+(?:date|time)|day\s+of\s+(?:the\s+)?week)\b/i.test(text)) {
+    } else if (/\b(what\s+(?:day|date|time)|today'?s\s+date|current\s+(?:date|time)|day\s+of\s+(?:the\s+)?week)\b/i.test(text) && !dowM) {
       const now = new Date();
       notes.push({
         tool: 'Date & Time',
@@ -229,18 +761,163 @@
       });
     }
 
-    const convMatch = text.match(/(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z/]+)\s+(?:to|in|into|as)\s+°?\s*([a-zA-Z/]+)/i);
-    if (convMatch) {
-      const val = Number(convMatch[1]);
-      const rule = UNIT_CONVERSIONS.find((r) => r.from.test(convMatch[2]) && r.to.test(convMatch[3]));
-      if (rule && Number.isFinite(val)) {
-        const out = Math.round(rule.fn(val) * 10000) / 10000;
-        notes.push({ tool: 'Unit Converter', result: `${val} ${rule.label[0]} = ${out} ${rule.label[1]}` });
+    const unixM = text.match(/\b(?:unix|epoch)\s*(?:timestamp|time)?\s*[:=]?\s*(\d{10,13})\b/i);
+    if (unixM) {
+      const rawTs = Number(unixM[1]);
+      const ms = unixM[1].length >= 13 ? rawTs : rawTs * 1000;
+      const d = new Date(ms);
+      if (!Number.isNaN(d.getTime())) {
+        notes.push({ tool: 'Timestamp Converter', result: `${unixM[1]} → ${d.toISOString()}` });
+      }
+    } else if (/\b(?:current|now)\s+(?:unix|epoch)\s*(?:timestamp|time)\b/i.test(text)) {
+      notes.push({ tool: 'Timestamp Converter', result: `Current Unix timestamp: ${Math.floor(Date.now() / 1000)}` });
+    }
+
+    // 2. Algebra & Equation Solver
+    const eqRes = solveEquation(text);
+    if (eqRes) {
+      notes.push({ tool: 'Algebra Solver', result: `${eqRes.solution} (${eqRes.steps})` });
+    }
+
+    // 3. Universal Unit Converter (supports multiple conversions in one prompt)
+    const convMatches = text.matchAll(/(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z/]+)\s+(?:to|in|into|as)\s+°?\s*([a-zA-Z/]+)/gi);
+    const seenConv = new Set();
+    for (const cm of convMatches) {
+      const val = Number(cm[1]);
+      if (!Number.isFinite(val)) continue;
+      const converted = convertSingleUnit(val, cm[2], cm[3]);
+      if (converted && !seenConv.has(converted)) {
+        seenConv.add(converted);
+        notes.push({ tool: 'Unit Converter', result: converted });
       }
     }
 
+    // 4. Percentages & Finance
+    const discountM = text.match(/(\d+(?:\.\d+)?)\s*%\s+off\s+\$?([\d,]+(?:\.\d+)?)/i);
+    if (discountM) {
+      const pct = Number(discountM[1]);
+      const price = Number(discountM[2].replace(/,/g, ''));
+      const saved = Math.round(((pct / 100) * price) * 100) / 100;
+      const finalPrice = Math.round((price - saved) * 100) / 100;
+      notes.push({
+        tool: 'Discount Calculator',
+        result: `${pct}% off $${price} = $${finalPrice} (you save $${saved})`,
+      });
+    }
+
+    const tipM = text.match(/(\d+(?:\.\d+)?)\s*%\s+tip\s+(?:on|for)\s+\$?([\d,]+(?:\.\d+)?)/i);
+    if (tipM) {
+      const pct = Number(tipM[1]);
+      const bill = Number(tipM[2].replace(/,/g, ''));
+      const tip = Math.round(((pct / 100) * bill) * 100) / 100;
+      const total = Math.round((bill + tip) * 100) / 100;
+      notes.push({
+        tool: 'Tip Calculator',
+        result: `${pct}% tip on $${bill} = $${tip} (total $${total})`,
+      });
+    }
+
+    const incDecM = text.match(/\b(increase|decrease)\s+\$?([\d,]+(?:\.\d+)?)\s+by\s+(\d+(?:\.\d+)?)\s*%/i);
+    if (incDecM) {
+      const dir = incDecM[1].toLowerCase() === 'increase' ? 1 : -1;
+      const base = Number(incDecM[2].replace(/,/g, ''));
+      const pct = Number(incDecM[3]);
+      const out = Math.round(base * (1 + dir * (pct / 100)) * 10000) / 10000;
+      notes.push({ tool: 'Percentage Calculator', result: `${base} ${dir > 0 ? '+' : '-'} ${pct}% = ${out}` });
+    }
+
+    const whatPctM = text.match(/([\d,]+(?:\.\d+)?)\s+is\s+what\s+(?:%|percent(?:age)?)\s+of\s+([\d,]+(?:\.\d+)?)/i);
+    if (whatPctM) {
+      const part = Number(whatPctM[1].replace(/,/g, ''));
+      const whole = Number(whatPctM[2].replace(/,/g, ''));
+      if (whole !== 0) {
+        const pct = Math.round(((part / whole) * 100) * 10000) / 10000;
+        notes.push({ tool: 'Percentage Calculator', result: `${part} is ${pct}% of ${whole}` });
+      }
+    }
+
+    const pctChangeM = text.match(/percent(?:age)?\s+change\s+from\s+([\d,]+(?:\.\d+)?)\s+to\s+([\d,]+(?:\.\d+)?)/i);
+    if (pctChangeM) {
+      const fromV = Number(pctChangeM[1].replace(/,/g, ''));
+      const toV = Number(pctChangeM[2].replace(/,/g, ''));
+      if (fromV !== 0) {
+        const ch = Math.round((((toV - fromV) / Math.abs(fromV)) * 100) * 10000) / 10000;
+        notes.push({ tool: 'Percentage Change', result: `${fromV} → ${toV}: ${ch >= 0 ? '+' : ''}${ch}%` });
+      }
+    }
+
+    const pctMatch = text.match(/(\d+(?:\.\d+)?)\s*%\s+of\s+\$?([\d,]+(?:\.\d+)?)/i);
+    if (pctMatch && !whatPctM) {
+      const pct = Number(pctMatch[1]);
+      const base = Number(pctMatch[2].replace(/,/g, ''));
+      if (Number.isFinite(pct) && Number.isFinite(base)) {
+        notes.push({
+          tool: 'Calculator',
+          result: `${pct}% of ${base} = ${Math.round(((pct / 100) * base) * 100000) / 100000}`,
+        });
+      }
+    }
+
+    // 5. Number Theory & Base Conversions
+    const factM = text.match(/\bfactorial\s+(?:of\s+)?(\d{1,3})\b/i);
+    if (factM) {
+      const n = Number(factM[1]);
+      if (n >= 0 && n <= 170) {
+        notes.push({ tool: 'Calculator', result: `${n}! = ${factorial(n)}` });
+      }
+    }
+
+    const primeM = text.match(/\bis\s+(\d{1,12})\s+(?:a\s+)?prime\b/i);
+    if (primeM) {
+      const n = Number(primeM[1]);
+      const p = isPrime(n);
+      notes.push({
+        tool: 'Number Theory',
+        result: p ? `${n} is prime.` : `${n} is not prime (factors: ${primeFactors(n).join(' × ')}).`,
+      });
+    }
+
+    const factorM = text.match(/\bprime\s+factors?\s+(?:of\s+)?(\d{1,12})\b/i);
+    if (factorM) {
+      const n = Number(factorM[1]);
+      if (n >= 2) {
+        notes.push({ tool: 'Number Theory', result: `Prime factorization of ${n}: ${primeFactors(n).join(' × ')}` });
+      }
+    }
+
+    const gcdLcmM = text.match(/\b(gcd|lcm)\s+(?:of\s+)?(\d+)\s+(?:and|,)\s+(\d+)\b/i);
+    if (gcdLcmM) {
+      const kind = gcdLcmM[1].toUpperCase();
+      const a = Number(gcdLcmM[2]);
+      const b = Number(gcdLcmM[3]);
+      if (a > 0 && b > 0) {
+        const g = gcd(a, b);
+        const val = kind === 'GCD' ? g : (a * b) / g;
+        notes.push({ tool: 'Number Theory', result: `${kind}(${a}, ${b}) = ${val}` });
+      }
+    }
+
+    const baseToM = text.match(/\b(\d+)\s+(?:to|in)\s+(binary|hex|hexadecimal|octal)\b/i);
+    if (baseToM) {
+      const n = Number(baseToM[1]);
+      const base = baseToM[2].toLowerCase().startsWith('bin') ? 2 : baseToM[2].toLowerCase().startsWith('oct') ? 8 : 16;
+      const prefix = base === 2 ? '0b' : base === 8 ? '0o' : '0x';
+      notes.push({ tool: 'Base Converter', result: `${n} (dec) = ${prefix}${n.toString(base).toUpperCase()}` });
+    }
+
+    const hexToDecM = text.match(/\b0x([0-9a-f]+)\s+(?:to|in)\s+dec(?:imal)?\b/i);
+    if (hexToDecM) {
+      notes.push({ tool: 'Base Converter', result: `0x${hexToDecM[1].toUpperCase()} = ${parseInt(hexToDecM[1], 16)}` });
+    }
+
+    const binToDecM = text.match(/\b([01]{2,64})\s+(?:in\s+)?binary\s+(?:to|in)\s+dec(?:imal)?\b/i);
+    if (binToDecM) {
+      notes.push({ tool: 'Base Converter', result: `${binToDecM[1]}₂ = ${parseInt(binToDecM[1], 2)}` });
+    }
+
+    // 6. Statistics
     if (/\b(average|mean|median|sum|min|max|stats|statistics|std|standard deviation)\b/i.test(text)) {
-      const nums = (text.match(/-?\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
+      const nums = (maskNonMathTokens(text).match(/-?\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
       if (nums.length >= 2) {
         const sorted = [...nums].sort((a, b) => a - b);
         const sum = nums.reduce((a, b) => a + b, 0);
@@ -255,32 +932,18 @@
       }
     }
 
-    const pctMatch = text.match(/(\d+(?:\.\d+)?)\s*%\s+of\s+(\d+(?:\.\d+)?)/i);
-    if (pctMatch) {
-      const pct = Number(pctMatch[1]);
-      const base = Number(pctMatch[2]);
-      if (Number.isFinite(pct) && Number.isFinite(base)) {
-        notes.push({
-          tool: 'Calculator',
-          result: `${pct}% of ${base} = ${Math.round(((pct / 100) * base) * 100000) / 100000}`,
-        });
-      }
-    }
-
-    const fnMath = text.match(/\b((?:sqrt|sin|cos|tan|abs|round|floor|ceil|log|ln)\s*\([^)]+\))/i);
-    const plainMath = text.match(/([0-9(][0-9+\-*/%^().\s]{1,80}[0-9)])/);
-    const exprCandidate = fnMath ? fnMath[1] : plainMath && /[+\-*/%^]/.test(plainMath[1]) ? plainMath[1] : '';
-    if (exprCandidate) {
-      const val = evaluateMathExpression(exprCandidate);
-      if (val !== null) {
-        notes.push({ tool: 'Calculator', result: `${exprCandidate.trim()} = ${val}` });
+    // 7. Full Math Expression Evaluator (only if not already solved as an equation)
+    if (!eqRes) {
+      const mathHits = extractMathExpressions(text);
+      for (const mh of mathHits.slice(0, 2)) {
+        notes.push({ tool: 'Calculator', result: `${mh.expr} = ${mh.value}` });
       }
     }
 
     return notes;
   }
 
-  // -------------------- In-Chat Learning & Training Rules --------------------
+  // -------------------- In-Chat Learning, Session Memory & Rolling Summary --------------------
   function loadLearnedFacts() {
     try {
       const raw = localStorage.getItem(LEARNED_STORAGE_KEY);
@@ -326,16 +989,55 @@
     return [];
   }
 
+  function extractSessionFacts(history = []) {
+    const facts = [];
+    const seen = new Set();
+    const pushFact = (f) => {
+      const clean = f.trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        facts.push(clean);
+      }
+    };
+
+    for (const m of history) {
+      if (!m || m.role !== 'user') continue;
+      const t = String(m.text || '').trim();
+      if (!t || t.length > 260) continue;
+
+      const nameM = t.match(/\b(?:my name is|i'm called|call me)\s+([A-Z][a-zA-Z'-]{1,28}(?:\s+[A-Z][a-zA-Z'-]{1,28})?)/i);
+      if (nameM && !/^(what|who|how|why|when)\b/i.test(nameM[1])) {
+        pushFact(`User's name is ${nameM[1].trim()}`);
+      }
+
+      const roleM = t.match(/\bi(?:'m|\s+am)\s+(?:a|an)\s+([a-zA-Z0-9 /+#-]{3,45}?)(?:[.,;!?]|$)/i);
+      if (roleM && !/\b(fan|bit|little|lot|trying|looking|having|getting)\b/i.test(roleM[1])) {
+        pushFact(`User is a ${roleM[1].trim()}`);
+      }
+
+      const prefM = t.match(/\bi\s+(?:prefer|like|love|use|always use|work with)\s+([^.!?\n]{3,65})/i);
+      if (prefM && !/\?$/.test(t)) {
+        pushFact(`User preference: ${prefM[0].trim()}`);
+      }
+
+      const projM = t.match(/\bi(?:'m|\s+am)\s+(?:working on|building)\s+([^.!?\n]{3,75})/i);
+      if (projM) {
+        pushFact(`Current project: ${projM[1].trim()}`);
+      }
+    }
+    return facts;
+  }
+
   function updateRollingSummary(chat) {
     const msgs = Array.isArray(chat?.messages) ? chat.messages : [];
-    if (msgs.length <= 14) return chat?.prismbotSummary || '';
-    const older = msgs.slice(0, -10);
+    if (msgs.length <= 12) return chat?.prismbotSummary || '';
+    const older = msgs.slice(0, -8);
     const items = [];
     const seen = new Set();
     for (const m of older) {
       if (!m) continue;
+      const txt = (m.text || '').replace(/\s+/g, ' ').trim();
       if (m.role === 'user') {
-        const txt = (m.text || '').replace(/\s+/g, ' ').trim();
         const atts = Array.isArray(m.attachments) && m.attachments.length
           ? ` [files: ${m.attachments.map((a) => a.name).filter(Boolean).join(', ')}]`
           : '';
@@ -346,9 +1048,16 @@
             items.push(line);
           }
         }
+      } else if (m.role === 'assistant' && txt) {
+        const clean = txt.replace(/^#+\s*/g, '').replace(/```[\s\S]*?```/g, '[code]').slice(0, 100);
+        const line = `- Assistant: ${clean}`;
+        if (!seen.has(line)) {
+          seen.add(line);
+          items.push(line);
+        }
       }
     }
-    const summary = items.slice(-8).join('\n').slice(0, 900);
+    const summary = items.slice(-10).join('\n').slice(0, 1100);
     if (chat && summary) chat.prismbotSummary = summary;
     return summary;
   }
@@ -375,19 +1084,20 @@
     };
   }
 
-  function findMatchingMemory(userText, prefs, dotMemory = []) {
+  function findMatchingMemory(userText, prefs, dotMemory = [], sessionFacts = []) {
     const qTokens = tokenizeKeywords(userText);
     const learned = loadLearnedFacts();
     const candidates = [
+      ...sessionFacts,
       ...learned,
       ...prefs.rawRules,
       ...(Array.isArray(dotMemory) ? dotMemory.map((m) => m.text) : []),
     ];
     return candidates
       .map((line) => ({ line, score: scoreOverlap(qTokens, line) }))
-      .filter((item) => item.score >= 0.25)
+      .filter((item) => item.score >= 0.2)
       .sort((a, b) => b.score - a.score)
-      .slice(0, 4)
+      .slice(0, 5)
       .map((item) => item.line);
   }
 
@@ -397,37 +1107,64 @@
     return new TextDecoder('utf-8').decode(bytes);
   }
 
-  function chunkAndRetrieveText(text, query, maxChars = 4200, chunkSize = 700, overlap = 120) {
+  function chunkAndRetrieveText(text, query, maxChars = 4200, chunkSize = 750, overlap = 120) {
     const clean = String(text || '').trim();
     if (!clean) return '';
     if (clean.length <= maxChars) return clean;
+
+    const paragraphs = clean.split(/\n{2,}/);
     const chunks = [];
-    const step = Math.max(200, chunkSize - overlap);
-    for (let pos = 0; pos < clean.length; pos += step) {
-      chunks.push({ idx: chunks.length, text: clean.slice(pos, pos + chunkSize) });
-      if (pos + chunkSize >= clean.length) break;
+    let buf = '';
+    for (const para of paragraphs) {
+      if ((buf + '\n\n' + para).length <= chunkSize) {
+        buf = buf ? `${buf}\n\n${para}` : para;
+      } else {
+        if (buf) chunks.push({ idx: chunks.length, text: buf });
+        if (para.length > chunkSize) {
+          const step = Math.max(200, chunkSize - overlap);
+          for (let pos = 0; pos < para.length; pos += step) {
+            chunks.push({ idx: chunks.length, text: para.slice(pos, pos + chunkSize) });
+            if (pos + chunkSize >= para.length) break;
+          }
+          buf = '';
+        } else {
+          buf = para;
+        }
+      }
     }
+    if (buf) chunks.push({ idx: chunks.length, text: buf });
+
     const qTokens = tokenizeKeywords(query);
     if (!qTokens.length) return clean.slice(0, maxChars);
+
+    // Compute IDF across chunks
+    const docFreq = new Map();
+    for (const qt of qTokens) {
+      let count = 0;
+      for (const c of chunks) {
+        if (c.text.toLowerCase().includes(qt)) count++;
+      }
+      docFreq.set(qt, Math.log((chunks.length + 1) / (count + 1)) + 1);
+    }
 
     const scored = chunks
       .map((c) => {
         const overlapScore = scoreOverlap(qTokens, c.text);
-        let tf = 0;
+        let idfScore = 0;
         const lower = c.text.toLowerCase();
         for (const qt of qTokens) {
-          if (lower.includes(qt)) tf += 0.15;
+          if (lower.includes(qt)) idfScore += (docFreq.get(qt) || 1) * 0.15;
         }
-        return { ...c, score: overlapScore + tf };
+        return { ...c, score: overlapScore + idfScore };
       })
       .sort((a, b) => b.score - a.score);
 
     const picked = [];
     let used = 0;
     for (const item of scored) {
-      if (used + item.text.length + 12 > maxChars && picked.length > 0) continue;
+      if (used + item.text.length + 14 > maxChars && picked.length > 0) continue;
       picked.push(item);
-      used += item.text.length + 12;
+      used += item.text.length + 14;
       if (used >= maxChars || picked.length >= 6) break;
     }
     picked.sort((a, b) => a.idx - b.idx);
@@ -459,6 +1196,9 @@
   }
 
   function analyzeImageMeta(att) {
+    if (typeof Image === 'undefined' || typeof document === 'undefined') {
+      return Promise.resolve(`🖼️ **${att.name || 'image'}** (${att.mimeType || 'image'})`);
+    }
     return new Promise((resolve) => {
       const src = att.previewUrl || (att.dataBase64 ? `data:${att.mimeType};base64,${att.dataBase64}` : '');
       if (!src) {
@@ -525,19 +1265,53 @@
       ? rows.filter((r) => scoreOverlap(qTokens, r.join(' ')) > 0).slice(0, 6)
       : [];
 
+    // Compute accurate per-column numeric stats (excluding empty cells)
     const numericStats = [];
+    const colStatsMap = new Map();
     headers.forEach((h, colIdx) => {
-      const vals = rows.map((r) => Number(r[colIdx])).filter((n) => Number.isFinite(n) && rCellNonEmpty(rows, colIdx));
-      if (vals.length >= Math.max(2, Math.floor(rows.length * 0.6))) {
+      const vals = rows
+        .map((r) => (r[colIdx] || '').trim())
+        .filter((raw) => raw !== '' && Number.isFinite(Number(raw)))
+        .map(Number);
+      if (vals.length >= Math.max(2, Math.floor(rows.length * 0.5))) {
+        const sorted = [...vals].sort((a, b) => a - b);
         const sum = vals.reduce((a, b) => a + b, 0);
+        const mid = Math.floor(sorted.length / 2);
+        const median = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+        const info = {
+          colIdx,
+          header: h || `Col ${colIdx + 1}`,
+          count: vals.length,
+          sum: Math.round(sum * 100) / 100,
+          avg: Math.round((sum / vals.length) * 100) / 100,
+          median: Math.round(median * 100) / 100,
+          min: sorted[0],
+          max: sorted[sorted.length - 1],
+        };
+        colStatsMap.set(info.header.toLowerCase(), info);
         numericStats.push(
-          `- **${h || `Col ${colIdx + 1}`}**: min=${Math.min(...vals)}, max=${Math.max(...vals)}, avg=${(sum / vals.length).toFixed(2)}`
+          `- **${info.header}**: sum=${info.sum}, avg=${info.avg}, median=${info.median}, min=${info.min}, max=${info.max}`
         );
       }
     });
 
-    function rCellNonEmpty(allRows, colIdx) {
-      return allRows.some((r) => (r[colIdx] || '').trim() !== '');
+    // Check for targeted column aggregation or top-N query
+    let targetedInsight = '';
+    const topM = lower.match(/\btop\s+(\d{1,2})\s+(?:by\s+)?([a-z0-9_ -]+)/i);
+    if (topM) {
+      const n = Math.min(10, Number(topM[1]));
+      const targetCol = headers.findIndex((h) => h.toLowerCase().includes(topM[2].trim()));
+      if (targetCol >= 0) {
+        const sortedRows = [...rows]
+          .filter((r) => (r[targetCol] || '').trim() !== '' && Number.isFinite(Number(r[targetCol])))
+          .sort((a, b) => Number(b[targetCol]) - Number(a[targetCol]))
+          .slice(0, n);
+        if (sortedRows.length > 0) {
+          targetedInsight =
+            `**Top ${sortedRows.length} by ${headers[targetCol]}:**\n` +
+            sortedRows.map((r, i) => `${i + 1}. ${headers.map((h, idx) => `${h}: \`${r[idx]}\``).join(' · ')}`).join('\n');
+        }
+      }
     }
 
     const previewRows = (matchedRows.length ? matchedRows : rows.slice(0, 5)).map(
@@ -550,12 +1324,33 @@
 
     const parts = [
       `### 📊 ${name} (${rows.length} rows × ${headers.length} columns)`,
-      matchedRows.length ? `**Matching Rows (${matchedRows.length}):**\n${table}` : `**Preview:**\n${table}`,
     ];
+    if (targetedInsight) parts.push(targetedInsight);
+    parts.push(matchedRows.length ? `**Matching Rows (${matchedRows.length}):**\n${table}` : `**Preview:**\n${table}`);
     if (numericStats.length) {
-      parts.push(`**Numeric Column Stats:**\n${numericStats.slice(0, 5).join('\n')}`);
+      parts.push(`**Numeric Column Stats:**\n${numericStats.slice(0, 6).join('\n')}`);
     }
     return parts.join('\n\n');
+  }
+
+  function searchJsonDeep(node, qTokens, path = '$', hits = []) {
+    if (hits.length >= 12) return hits;
+    if (node && typeof node === 'object') {
+      const entries = Array.isArray(node) ? node.map((v, i) => [`[${i}]`, v]) : Object.entries(node);
+      for (const [k, v] of entries) {
+        const nextPath = Array.isArray(node) ? `${path}${k}` : `${path}.${k}`;
+        const keyStr = String(k);
+        const valPreview = typeof v === 'object' ? '' : String(v);
+        if (scoreOverlap(qTokens, `${keyStr} ${valPreview}`) > 0) {
+          hits.push({ path: nextPath, value: v });
+          if (hits.length >= 12) break;
+        }
+        if (v && typeof v === 'object') {
+          searchJsonDeep(v, qTokens, nextPath, hits);
+        }
+      }
+    }
+    return hits;
   }
 
   function analyzeJsonFile(name, text, userText) {
@@ -565,6 +1360,9 @@
       if (/\b(pretty|format|beautify)\b/i.test(lower)) {
         return `### 🧩 Formatted ${name}\n\n\`\`\`json\n${JSON.stringify(parsed, null, 2).slice(0, 3500)}\n\`\`\``;
       }
+      const qTokens = tokenizeKeywords(userText);
+      const deepHits = qTokens.length ? searchJsonDeep(parsed, qTokens) : [];
+
       if (Array.isArray(parsed)) {
         const keys = parsed[0] && typeof parsed[0] === 'object' ? Object.keys(parsed[0]).slice(0, 6) : [];
         let out = `### 🧩 ${name} — Valid JSON Array (${parsed.length} items)`;
@@ -575,18 +1373,16 @@
           );
           out += `\n\n| ${keys.join(' | ')} |\n| ${keys.map(() => '---').join(' | ')} |\n${rows.join('\n')}`;
         }
+        if (deepHits.length > 0) {
+          out += `\n\n**Matched Paths:**\n` + deepHits.slice(0, 6).map((h) => `- \`${h.path}\`: \`${JSON.stringify(h.value).slice(0, 120)}\``).join('\n');
+        }
         return out;
       }
+
       const keys = Object.keys(parsed);
-      const qTokens = tokenizeKeywords(userText);
-      const matched = keys
-        .filter((k) => scoreOverlap(qTokens, `${k} ${JSON.stringify(parsed[k])}`) > 0)
-        .slice(0, 6);
       let out = `### 🧩 ${name} — Valid JSON Object (${keys.length} top-level keys)\n\n**Keys:** \`${keys.slice(0, 15).join('`, `')}\``;
-      if (matched.length > 0) {
-        const subset = {};
-        matched.forEach((k) => (subset[k] = parsed[k]));
-        out += `\n\n**Matched Fields:**\n\`\`\`json\n${JSON.stringify(subset, null, 2).slice(0, 2000)}\n\`\`\``;
+      if (deepHits.length > 0) {
+        out += `\n\n**Matched Fields:**\n` + deepHits.slice(0, 8).map((h) => `- \`${h.path}\`: \`${JSON.stringify(h.value).slice(0, 160)}\``).join('\n');
       }
       return out;
     } catch (err) {
@@ -609,8 +1405,15 @@
       let m;
       while ((m = rx.exec(text)) !== null) {
         if (!funcs.includes(m[1])) funcs.push(m[1]);
-        if (funcs.length >= 20) break;
+        if (funcs.length >= 25) break;
       }
+    }
+
+    const imports = [];
+    for (const l of lines) {
+      const imp = l.match(/^\s*(?:import|from)\s+['"]?([a-zA-Z0-9_@./-]+)/);
+      if (imp && !imports.includes(imp[1])) imports.push(imp[1]);
+      if (imports.length >= 12) break;
     }
 
     const todos = lines
@@ -621,6 +1424,13 @@
     const issues = [];
     if (/\beval\s*\(/.test(text)) issues.push('Uses `eval(...)` which is a security/performance risk.');
     if (/except\s*:/.test(text)) issues.push('Contains bare `except:` clauses (prefer specific exception types).');
+    if (/(?:api[_-]?key|secret|token)\s*[:=]\s*['"][A-Za-z0-9_\-]{16,}['"]/i.test(text)) {
+      issues.push('Possible hardcoded secret/API key detected.');
+    }
+    const consoleLogs = (text.match(/\bconsole\.log\s*\(/g) || []).length;
+    if (consoleLogs >= 3) {
+      issues.push(`Contains ${consoleLogs} \`console.log()\` calls (consider structured logging or cleanup).`);
+    }
     const opens = (text.match(/\{/g) || []).length;
     const closes = (text.match(/\}/g) || []).length;
     if (ext !== 'py' && opens !== closes) {
@@ -630,10 +1440,13 @@
     const out = [
       `### 💻 ${name} (${lines.length} lines, ${ext.toUpperCase() || 'CODE'})`,
     ];
+    if (imports.length > 0) {
+      out.push(`**Imports:** \`${imports.join('`, `')}\``);
+    }
     if (funcs.length > 0) {
       out.push(`**Functions / Classes (${funcs.length}):** \`${funcs.join('`, `')}\``);
     }
-    if (issues.length > 0 && /\b(bug|review|check|issue|error|fix|audit)\b/i.test(lower)) {
+    if (issues.length > 0 && /\b(bug|review|check|issue|error|fix|audit|security)\b/i.test(lower)) {
       out.push(`**Static Checks:**\n${issues.map((x) => `- ⚠️ ${x}`).join('\n')}`);
     } else if (issues.length > 0) {
       out.push(`**Notes:**\n${issues.map((x) => `- ${x}`).join('\n')}`);
@@ -648,13 +1461,19 @@
         .map((l, idx) => ({ num: idx + 1, text: l, sc: scoreOverlap(qTokens, l) }))
         .filter((x) => x.sc > 0)
         .sort((a, b) => b.sc - a.sc)
-        .slice(0, 6);
+        .slice(0, 5);
       if (hitLines.length > 0) {
-        out.push(
-          '**Relevant Lines:**\n```' + ext + '\n' +
-          hitLines.map((h) => `${h.num}: ${h.text}`).join('\n') +
-          '\n```'
-        );
+        const snippetLines = [];
+        const added = new Set();
+        for (const h of hitLines) {
+          for (let ln = Math.max(1, h.num - 1); ln <= Math.min(lines.length, h.num + 1); ln++) {
+            if (!added.has(ln)) {
+              added.add(ln);
+              snippetLines.push(`${ln}: ${lines[ln - 1]}`);
+            }
+          }
+        }
+        out.push('**Relevant Lines (with context):**\n```' + ext + '\n' + snippetLines.join('\n') + '\n```');
       }
     }
     return out.join('\n\n');
@@ -686,7 +1505,7 @@
       const errLines = lines
         .map((l, idx) => ({ num: idx + 1, text: l.trim() }))
         .filter((x) => /\b(error|exception|fatal|fail|warn|traceback)\b/i.test(x.text))
-        .slice(0, 8);
+        .slice(0, 10);
       if (errLines.length > 0) {
         return (
           `### 📋 ${name} (${lines.length} lines) — Log Errors/Warnings\n\n` +
@@ -713,7 +1532,6 @@
   }
 
   async function inspectAttachments(history, userText) {
-    // Use attachments on latest user message, or fall back to most recent attached file in history
     let atts = [];
     for (let i = history.length - 1; i >= 0; i--) {
       const m = history[i];
@@ -797,7 +1615,7 @@
     const raw = (userText || '').trim();
     const urlMatch = raw.match(/https?:\/\/[^\s<>"{}|\\^`[\]]+/i);
     if (urlMatch) {
-      return { isNav: true, url: urlMatch[0], followTop: false, query: raw.replace(urlMatch[0], '').trim() };
+      return { isNav: true, explicitNav: true, url: urlMatch[0], followTop: false, query: raw.replace(urlMatch[0], '').trim() };
     }
 
     // Follow-up link click: "open link 2" / "click 3" / "visit link 1"
@@ -805,19 +1623,20 @@
     if (linkNum && lastNavState.pageLinks.length > 0) {
       const idx = Number(linkNum[1]) - 1;
       if (idx >= 0 && idx < lastNavState.pageLinks.length) {
-        return { isNav: true, url: lastNavState.pageLinks[idx].url, followTop: false, query: lastNavState.pageLinks[idx].text };
+        return { isNav: true, explicitNav: true, url: lastNavState.pageLinks[idx].url, followTop: false, query: lastNavState.pageLinks[idx].text };
       }
     }
 
     // Bare domain navigation: "go to wikipedia.org" or "open docs.python.org/3/"
     const domainMatch = raw.match(/\b(?:go\s+to|open|visit|navigate\s+to|browse|read|check)\s+(?:https?:\/\/)?([a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s]*)?)/i);
-    if (domainMatch) {
-      return { isNav: true, url: `https://${domainMatch[1]}`, followTop: false, query: raw };
+    if (domainMatch && !/\.(json|csv|tsv|py|js|ts|md|txt|html|css)$/i.test(domainMatch[1])) {
+      return { isNav: true, explicitNav: true, url: `https://${domainMatch[1]}`, followTop: false, query: raw };
     }
 
-    // Search + read top page: "search for ...", "look up ...", "find ..."
-    const searchIntent = /\b(search|look\s+up|google|browse|navigate|find\s+out|latest|news|current|today)\b/i.test(raw);
-    return { isNav: searchIntent, url: '', followTop: true, query: raw };
+    // Explicit web search intent
+    const explicitSearch = /\b(search\s+(?:the\s+)?(?:web|internet|online|for)|look\s+up|google|browse|navigate\s+to)\b/i.test(raw);
+    const softSearch = /\b(latest|news|current|today)\b/i.test(raw);
+    return { isNav: explicitSearch || softSearch, explicitNav: explicitSearch, url: '', followTop: true, query: raw };
   }
 
   async function runWebNavigation(userText, signal) {
@@ -910,17 +1729,121 @@
     return out.join('\n\n');
   }
 
-  // -------------------- Text Utilities & Built-In Knowledge --------------------
+  // -------------------- Natural Developer & Text Utilities --------------------
+  function getRandomInt(max) {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      return arr[0] % max;
+    }
+    return Math.floor(Math.random() * max);
+  }
+
+  function generateStrongPassword(len = 16) {
+    const clamped = Math.max(8, Math.min(64, len));
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '!@#$%^&*()-_=+[]{}';
+    const all = upper + lower + digits + symbols;
+    const chars = [
+      upper[getRandomInt(upper.length)],
+      lower[getRandomInt(lower.length)],
+      digits[getRandomInt(digits.length)],
+      symbols[getRandomInt(symbols.length)],
+    ];
+    while (chars.length < clamped) {
+      chars.push(all[getRandomInt(all.length)]);
+    }
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = getRandomInt(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  }
+
+  function generateUuidV4() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = getRandomInt(16);
+      const v = c === 'x' ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
+  const HTTP_STATUS_MAP = {
+    200: '200 OK — Request succeeded.',
+    201: '201 Created — New resource created successfully.',
+    204: '204 No Content — Succeeded with no response body.',
+    301: '301 Moved Permanently — Resource permanently redirected.',
+    302: '302 Found — Temporary redirect.',
+    304: '304 Not Modified — Cached version is still valid.',
+    400: '400 Bad Request — Malformed syntax or invalid parameters.',
+    401: '401 Unauthorized — Authentication is missing or invalid.',
+    403: '403 Forbidden — Authenticated, but lacks permission.',
+    404: '404 Not Found — Requested resource does not exist.',
+    409: '409 Conflict — Request conflicts with current server state.',
+    422: '422 Unprocessable Entity — Semantic validation error.',
+    429: '429 Too Many Requests — Rate limit exceeded; back off and retry.',
+    500: '500 Internal Server Error — Unexpected server failure.',
+    502: '502 Bad Gateway — Upstream server returned an invalid response.',
+    503: '503 Service Unavailable — Server overloaded or in maintenance.',
+    504: '504 Gateway Timeout — Upstream server timed out.',
+  };
+
+  function explainCron(expr) {
+    const parts = expr.trim().split(/\s+/);
+    if (parts.length !== 5) return '';
+    const [min, hr, dom, mon, dow] = parts;
+    const desc = [
+      `Minute: \`${min}\``,
+      `Hour: \`${hr}\``,
+      `Day of Month: \`${dom}\``,
+      `Month: \`${mon}\``,
+      `Day of Week: \`${dow}\``,
+    ];
+    let summary = 'Runs on schedule';
+    if (min.startsWith('*/') && hr === '*' && dom === '*' && mon === '*' && dow === '*') {
+      summary = `Runs every **${min.slice(2)} minute(s)**`;
+    } else if (min === '0' && hr.startsWith('*/') && dom === '*' && mon === '*' && dow === '*') {
+      summary = `Runs every **${hr.slice(2)} hour(s)**`;
+    } else if (/^\d+$/.test(min) && /^\d+$/.test(hr) && dom === '*' && mon === '*' && dow === '*') {
+      summary = `Runs daily at **${hr.padStart(2, '0')}:${min.padStart(2, '0')}**`;
+    }
+    return `### Cron Schedule: \`${expr}\`\n\n${summary}\n\n- ${desc.join('\n- ')}`;
+  }
+
+  function rgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let h = 0, s = 0;
+    const l = (max + min) / 2;
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+      else if (max === g) h = ((b - r) / d + 2) / 6;
+      else h = ((r - g) / d + 4) / 6;
+    }
+    return `hsl(${Math.round(h * 360)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`;
+  }
+
   function tryTextUtility(userText) {
     const raw = (userText || '').trim();
+
+    // 1. Word / Char / Line count
     const countMatch = raw.match(/^(?:count\s+(?:words|chars|characters|lines)|word\s+count)\s*[:\n]\s*([\s\S]+)$/i);
     if (countMatch) {
       const body = countMatch[1];
       const words = (body.match(/\S+/g) || []).length;
       const lines = body.split(/\r?\n/).length;
-      return `**Text Stats:** \`${words}\` words · \`${body.length}\` characters · \`${lines}\` line(s)`;
+      const readSec = Math.max(1, Math.round((words / 200) * 60));
+      return `**Text Stats:** \`${words}\` words · \`${body.length}\` characters · \`${lines}\` line(s) · ~${readSec}s read`;
     }
 
+    // 2. Base64 encode/decode & URL encode/decode
     const b64Enc = raw.match(/^(?:base64\s+encode|encode\s+base64)\s*[:\s]+([\s\S]+)$/i);
     if (b64Enc) {
       try {
@@ -929,28 +1852,119 @@
         return '';
       }
     }
-
-    const b64Dec = raw.match(/^(?:base64\s+decode|decode\s+base64)\s*[:\s]+([A-Za-z0-9+/=]+)$/i);
+    const b64Dec = raw.match(/^(?:base64\s+decode|decode\s+base64)\s*[:\s]+([A-Za-z0-9+/=_-]+)$/i);
     if (b64Dec) {
       try {
-        return `**Base64 Decoded:**\n\`\`\`\n${decodeURIComponent(escape(atob(b64Dec[1].trim())))}\n\`\`\``;
+        const normalized = b64Dec[1].trim().replace(/-/g, '+').replace(/_/g, '/');
+        return `**Base64 Decoded:**\n\`\`\`\n${decodeURIComponent(escape(atob(normalized)))}\n\`\`\``;
       } catch {
         return '⚠️ Invalid Base64 input.';
       }
     }
-
-    const jsonInline = raw.match(/^(?:format|validate|pretty)\s+json\s*[:\n]\s*([\s\S]+)$/i);
-    if (jsonInline) {
+    const urlEnc = raw.match(/^url\s+encode\s*[:\s]+([\s\S]+)$/i);
+    if (urlEnc) return `**URL Encoded:**\n\`\`\`\n${encodeURIComponent(urlEnc[1].trim())}\n\`\`\``;
+    const urlDec = raw.match(/^url\s+decode\s*[:\s]+([\s\S]+)$/i);
+    if (urlDec) {
       try {
-        return `**Valid JSON:**\n\`\`\`json\n${JSON.stringify(JSON.parse(jsonInline[1].trim()), null, 2)}\n\`\`\``;
+        return `**URL Decoded:**\n\`\`\`\n${decodeURIComponent(urlDec[1].trim())}\n\`\`\``;
+      } catch {
+        return '⚠️ Invalid URL-encoded string.';
+      }
+    }
+
+    // 3. JWT Decoder
+    const jwtMatch = raw.match(/\b(eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)\b/);
+    if (jwtMatch) {
+      try {
+        const [, hdr, pay] = jwtMatch[1].split('.');
+        const decPart = (s) => JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/')))));
+        const header = decPart(hdr);
+        const payload = decPart(pay);
+        const expNote = payload.exp ? `\n- **Expires:** \`${new Date(payload.exp * 1000).toISOString()}\`` : '';
+        return (
+          `### 🔑 Decoded JWT *(signature not verified)*\n\n` +
+          `**Header:**\n\`\`\`json\n${JSON.stringify(header, null, 2)}\n\`\`\`\n\n` +
+          `**Payload:**\n\`\`\`json\n${JSON.stringify(payload, null, 2)}\n\`\`\`${expNote}`
+        );
+      } catch {
+        return '⚠️ Could not decode JWT payload.';
+      }
+    }
+
+    // 4. Natural Inline JSON Validator & Formatter
+    const jsonBlock = raw.match(/```(?:json)?\s*([\s\S]+?)```/i);
+    const jsonCandidate =
+      jsonBlock?.[1]?.trim() ||
+      raw.match(/^(?:format|validate|pretty|check)\s+json\s*[:\n]\s*([\s\S]+)$/i)?.[1]?.trim() ||
+      (/\bjson\b/i.test(raw) ? raw.match(/(\{[\s\S]*\}|\[[\s\S]*\])/)?.[1]?.trim() : '');
+    if (jsonCandidate && (jsonCandidate.startsWith('{') || jsonCandidate.startsWith('['))) {
+      try {
+        const parsed = JSON.parse(jsonCandidate);
+        const kind = Array.isArray(parsed) ? `Array (${parsed.length} items)` : `Object (${Object.keys(parsed).length} keys)`;
+        return `**Valid JSON (${kind}):**\n\`\`\`json\n${JSON.stringify(parsed, null, 2)}\n\`\`\``;
       } catch (err) {
         return `⚠️ **Invalid JSON:** \`${err.message}\``;
       }
     }
 
+    // 5. Password / UUID / Random / Dice / Coin
+    const passM = raw.match(/\b(?:generate|create|make)\s+(?:a\s+)?(?:strong\s+|random\s+|secure\s+)?password(?:\s+(?:of\s+)?(\d{1,2})\s*(?:char(?:acter)?s?)?)?/i);
+    if (passM) {
+      const len = passM[1] ? Number(passM[1]) : 16;
+      return `**Generated Password (${Math.max(8, Math.min(64, len))} chars):**\n\`\`\`\n${generateStrongPassword(len)}\n\`\`\``;
+    }
+
+    if (/\b(?:generate|create|new)\s+(?:a\s+)?uuid\b/i.test(raw)) {
+      return `**Generated UUID v4:** \`${generateUuidV4()}\``;
+    }
+
+    if (/\bflip\s+(?:a\s+)?coin\b/i.test(raw)) {
+      return `🪙 **Coin Flip:** **${getRandomInt(2) === 0 ? 'Heads' : 'Tails'}**`;
+    }
+
+    const diceM = raw.match(/\broll\s+(\d{1,2})d(\d{1,3})\b/i);
+    if (diceM) {
+      const count = Math.max(1, Math.min(20, Number(diceM[1])));
+      const sides = Math.max(2, Math.min(1000, Number(diceM[2])));
+      const rolls = Array.from({ length: count }, () => getRandomInt(sides) + 1);
+      const total = rolls.reduce((a, b) => a + b, 0);
+      return `🎲 **Rolled ${count}d${sides}:** \`[${rolls.join(', ')}]\` (Total: **${total}**)`;
+    }
+
+    const randM = raw.match(/\brandom\s+number\s+between\s+(-?\d+)\s+and\s+(-?\d+)\b/i);
+    if (randM) {
+      const lo = Math.min(Number(randM[1]), Number(randM[2]));
+      const hi = Math.max(Number(randM[1]), Number(randM[2]));
+      const val = lo + getRandomInt(hi - lo + 1);
+      return `🎲 **Random Number (${lo}–${hi}):** **${val}**`;
+    }
+
+    // 6. Color Converter (#hex <-> rgb <-> hsl)
+    const hexColorM = raw.match(/#([0-9a-fA-F]{6})\b/);
+    if (hexColorM && /\b(color|rgb|hsl|hex|convert)\b/i.test(raw)) {
+      const h = hexColorM[1];
+      const r = parseInt(h.slice(0, 2), 16);
+      const g = parseInt(h.slice(2, 4), 16);
+      const b = parseInt(h.slice(4, 6), 16);
+      return `🎨 **Color \`#${h.toUpperCase()}\`:**\n- **RGB:** \`rgb(${r}, ${g}, ${b})\`\n- **HSL:** \`${rgbToHsl(r, g, b)}\``;
+    }
+
+    // 7. HTTP Status Code & Cron Explainer
+    const httpM = raw.match(/\b(?:http|status(?:\s+code)?)\s+(\d{3})\b/i);
+    if (httpM && HTTP_STATUS_MAP[httpM[1]]) {
+      return `**HTTP ${HTTP_STATUS_MAP[httpM[1]]}**`;
+    }
+
+    const cronM = raw.match(/\bcron\b[^*\d]*((?:[\d*,/-]+\s+){4}[\d*,/-]+)/i);
+    if (cronM) {
+      const explained = explainCron(cronM[1]);
+      if (explained) return explained;
+    }
+
     return '';
   }
 
+  // -------------------- Built-In Knowledge Engine & Structured Comparisons --------------------
   const CONCEPT_KB = [
     {
       keys: ['oauth', 'oauth 2', 'oauth2'],
@@ -960,21 +1974,78 @@
       steps: ['**Redirect** with requested scopes', '**User Consent**', '**Token Exchange**', '**Bearer API Calls** until expiry'],
     },
     {
-      keys: ['rest', 'rest api', 'http'],
+      keys: ['rest', 'rest api', 'restful'],
       title: 'REST APIs & HTTP',
       tldr: 'REST APIs exchange structured JSON data over standard HTTP verbs (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`).',
       analogy: 'Like ordering at a restaurant: you send a structured request to the waiter and receive a JSON meal back.',
       steps: ['`GET` reads data', '`POST` creates resources', '`PUT/PATCH` updates', '`DELETE` removes; status codes (`200`, `400`, `401`, `404`, `500`) report the outcome'],
     },
     {
-      keys: ['async', 'await', 'promise', 'promises'],
-      title: 'Async / Await & Promises',
-      tldr: '`async/await` lets non-blocking operations (like network requests) read cleanly top-to-bottom without freezing the UI.',
-      analogy: 'Like getting a restaurant buzzer: you stay free to do other things until your order is ready.',
-      steps: ['A **Promise** is `pending`, `fulfilled`, or `rejected`', '`async` functions always return a Promise', '`await` pauses only that function until settled'],
+      keys: ['graphql'],
+      title: 'GraphQL',
+      tldr: 'GraphQL is a strongly typed API query language where clients request the exact fields they need in a single request.',
+      analogy: 'Like a custom buffet order form instead of fixed restaurant combo meals.',
+      steps: ['Single `/graphql` endpoint with a typed **Schema**', '**Queries** read, **Mutations** write, **Subscriptions** stream', 'Prevents over-fetching and under-fetching'],
     },
     {
-      keys: ['git', 'github', 'branch', 'merge'],
+      keys: ['react hooks', 'usestate', 'useeffect', 'hooks'],
+      title: 'React Hooks',
+      tldr: 'React Hooks (`useState`, `useEffect`, `useMemo`, `useRef`) let function components manage state, side effects, and lifecycle logic without classes.',
+      analogy: 'Like plug-in utility belts for function components—each hook attaches a specific capability (memory, sync, refs).',
+      steps: ['`useState` stores reactive component state', '`useEffect` syncs with external systems (APIs, timers, DOM)', 'Rules: only call hooks at the **top level** of React functions'],
+      code: '```jsx\nconst [count, setCount] = useState(0);\nuseEffect(() => { document.title = `Count: ${count}`; }, [count]);\n```',
+    },
+    {
+      keys: ['virtual dom', 'reconciliation'],
+      title: 'Virtual DOM',
+      tldr: 'The Virtual DOM is a lightweight in-memory tree representation of the UI that React diffs before applying minimal updates to the real browser DOM.',
+      analogy: 'Like editing a blueprint on paper and only repainting the changed walls in the actual house.',
+      steps: ['State changes trigger a new Virtual DOM tree', 'Diffing algorithm compares old vs. new tree', 'Only changed real DOM nodes are updated'],
+    },
+    {
+      keys: ['flexbox', 'css grid', 'css layout'],
+      title: 'CSS Flexbox & Grid',
+      tldr: 'Flexbox arranges items along a single axis (row or column), while CSS Grid controls two-dimensional rows and columns simultaneously.',
+      analogy: 'Flexbox is a bookshelf (1D line); Grid is a chessboard (2D rows + columns).',
+      steps: ['Use `display: flex` for navbars, toolbars, and centering', 'Use `display: grid` for page layouts and card matrices'],
+    },
+    {
+      keys: ['websocket', 'websockets', 'ws'],
+      title: 'WebSockets',
+      tldr: 'WebSockets provide a persistent, full-duplex TCP connection between client and server for real-time two-way messaging.',
+      analogy: 'HTTP is sending letters; WebSockets is an open phone call where either side can talk anytime.',
+      steps: ['Starts with an HTTP `Upgrade: websocket` handshake', 'Low-latency bidirectional frames without polling overhead'],
+    },
+    {
+      keys: ['jwt', 'json web token'],
+      title: 'JWT (JSON Web Tokens)',
+      tldr: 'A JWT is a compact, URL-safe, digitally signed token (`header.payload.signature`) used for stateless authentication and claims.',
+      analogy: 'Like a tamper-evident wristband at a concert: anyone can read your tier, but only the issuer can sign a valid one.',
+      steps: ['Base64Url-encoded **Header** + **Payload** + cryptographic **Signature**', 'Payload is readable by anyone—never store secrets inside it'],
+    },
+    {
+      keys: ['async', 'await', 'promise', 'promises', 'event loop'],
+      title: 'Async / Await & Event Loop',
+      tldr: '`async/await` lets non-blocking operations (like network requests) read cleanly top-to-bottom without freezing the UI thread.',
+      analogy: 'Like getting a restaurant buzzer: you stay free to do other things until your order is ready.',
+      steps: ['A **Promise** is `pending`, `fulfilled`, or `rejected`', '`async` functions return a Promise; `await` yields to the event loop until settled'],
+    },
+    {
+      keys: ['closure', 'closures', 'lexical scope'],
+      title: 'Closures',
+      tldr: 'A closure is a function bundled together with its surrounding lexical environment, remembering outer variables even after the outer function returns.',
+      analogy: 'Like a backpack a function carries with it containing the variables from where it was born.',
+      steps: ['Enables private state, factories, memoization, and callbacks', 'Be mindful of unintended memory retention in long-lived listeners'],
+    },
+    {
+      keys: ['typescript', 'type safety'],
+      title: 'TypeScript',
+      tldr: 'TypeScript adds static types on top of JavaScript so bugs, typos, and contract mismatches are caught at compile time before code runs.',
+      analogy: 'Like spellcheck and guardrails for JavaScript.',
+      steps: ['Compiles away to plain JavaScript', 'Provides `interface`, `type`, generics, and union narrowing'],
+    },
+    {
+      keys: ['git', 'github', 'branch', 'rebase'],
       title: 'Git Version Control',
       tldr: 'Git saves snapshots (commits) of your project so you can work on isolated branches and merge safely.',
       analogy: 'Like save slots in a game—branch off to experiment, and merge back when ready.',
@@ -988,11 +2059,32 @@
       steps: ['**Dockerfile** (recipe)', '**Image** (built snapshot)', '**Container** (running instance)'],
     },
     {
-      keys: ['sql', 'nosql', 'database'],
-      title: 'SQL vs. NoSQL',
-      tldr: 'SQL databases store relational tables with strict schemas; NoSQL stores flexible documents or key-value pairs.',
+      keys: ['kubernetes', 'k8s'],
+      title: 'Kubernetes (K8s)',
+      tldr: 'Kubernetes automates deploying, scaling, self-healing, and load-balancing containerized applications across clusters.',
+      analogy: 'If Docker is a shipping container, Kubernetes is the automated port crane and logistics captain.',
+      steps: ['**Pods** run containers; **Deployments** manage replicas; **Services** expose stable networking'],
+    },
+    {
+      keys: ['sql', 'nosql', 'database', 'acid'],
+      title: 'SQL, NoSQL & ACID',
+      tldr: 'SQL databases store relational tables with ACID transactions; NoSQL stores flexible documents or key-value pairs for horizontal scale.',
       analogy: 'SQL is a strict relational spreadsheet; NoSQL is a folder of flexible JSON notes.',
-      steps: ['Use **SQL** (PostgreSQL, SQLite) for joins & transactions', 'Use **NoSQL** (MongoDB, Redis) for flexible schemas & caching'],
+      steps: ['**ACID**: Atomicity, Consistency, Isolation, Durability', 'Use **SQL** (PostgreSQL) for joins & transactions; **NoSQL** (MongoDB, Redis) for flexible schemas & caching'],
+    },
+    {
+      keys: ['index', 'database indexing', 'b-tree'],
+      title: 'Database Indexing',
+      tldr: 'An index is an auxiliary data structure (usually a B-Tree) that lets a database find rows in `O(log n)` instead of scanning the entire table.',
+      analogy: 'Like the index at the back of a textbook—jump straight to page 240 instead of reading every page.',
+      steps: ['Speeds up `WHERE`, `JOIN`, and `ORDER BY` queries', 'Adds slight write overhead and storage cost'],
+    },
+    {
+      keys: ['redis', 'caching', 'cache'],
+      title: 'Caching & Redis',
+      tldr: 'Caching stores frequently accessed data in fast memory (like Redis) to cut database load and reduce latency from milliseconds to microseconds.',
+      analogy: 'Keeping your daily tools on your desk instead of walking to the warehouse every time.',
+      steps: ['Common patterns: **Cache-Aside**, **Write-Through**, **TTL expiration**', 'Invalidate or expire stale keys carefully'],
     },
     {
       keys: ['big o', 'big-o', 'time complexity'],
@@ -1002,93 +2094,360 @@
       steps: ['`O(1)` Constant', '`O(log n)` Logarithmic', '`O(n)` Linear', '`O(n log n)` Merge/Timsort', '`O(n²)` Quadratic'],
     },
     {
-      keys: ['dns', 'domain'],
+      keys: ['binary search'],
+      title: 'Binary Search',
+      tldr: 'Binary search finds a target in a **sorted** array in `O(log n)` time by repeatedly halving the search interval.',
+      analogy: 'Guessing a number between 1 and 100 by always guessing the midpoint.',
+      steps: ['Check `mid = Math.floor((lo + hi) / 2)`', 'Eliminate the half that cannot contain the target'],
+    },
+    {
+      keys: ['hash map', 'hashmap', 'hash table', 'dictionary'],
+      title: 'Hash Tables / Hash Maps',
+      tldr: 'Hash maps store key-value pairs with average `O(1)` lookup, insertion, and deletion using a hash function.',
+      analogy: 'Like coat check tickets: your ticket number maps directly to your hook.',
+      steps: ['Hash function maps key → bucket index', 'Collisions handled via chaining or open addressing'],
+    },
+    {
+      keys: ['recursion', 'dynamic programming', 'memoization'],
+      title: 'Recursion & Dynamic Programming',
+      tldr: 'Recursion solves a problem via smaller subproblems; Dynamic Programming (DP) caches overlapping subproblems to avoid redundant work.',
+      analogy: 'DP is writing down answers on a sticky note so you never solve the same sub-puzzle twice.',
+      steps: ['Top-down (**Memoization**) vs. Bottom-up (**Tabulation**)', 'Requires base case + recurrence relation'],
+    },
+    {
+      keys: ['dns', 'domain name'],
       title: 'How DNS Works',
       tldr: 'DNS translates human domain names (`example.com`) into IP addresses.',
       analogy: 'It is the internet’s phonebook.',
       steps: ['Check browser/OS cache', 'Query Recursive Resolver → Root → TLD → Authoritative NS', 'Return IP so the browser connects'],
     },
     {
+      keys: ['https', 'tls', 'ssl', 'encryption'],
+      title: 'HTTPS & TLS',
+      tldr: 'HTTPS wraps HTTP in TLS encryption, guaranteeing confidentiality, integrity, and server identity via certificates.',
+      analogy: 'Putting your postcard inside a locked, tamper-proof briefcase verified by a passport.',
+      steps: ['TLS handshake verifies certificate and negotiates symmetric session keys', 'All subsequent HTTP traffic is encrypted'],
+    },
+    {
       keys: ['cors', 'cross-origin'],
       title: 'CORS (Cross-Origin Resource Sharing)',
       tldr: 'CORS is a browser security policy controlling which external origins can read a server’s response.',
       analogy: 'A security desk checking whether an outside visitor is on the host’s guest list.',
-      steps: ['Browser sends `Origin` header', 'Fix on the **server** with `Access-Control-Allow-Origin` or a backend proxy'],
+      steps: ['Browser sends `Origin` header (and `OPTIONS` preflight for non-simple requests)', 'Fix on the **server** with `Access-Control-Allow-Origin` or a backend proxy'],
     },
     {
-      keys: ['machine learning', 'neural network', 'llm'],
+      keys: ['ci/cd', 'cicd', 'continuous integration'],
+      title: 'CI/CD',
+      tldr: 'Continuous Integration (CI) automatically builds and tests every commit; Continuous Delivery/Deployment (CD) ships verified changes safely.',
+      analogy: 'An automated factory assembly line with quality checks at every station.',
+      steps: ['Lint → Unit/Integration Tests → Build Artifact → Deploy to Staging/Prod'],
+    },
+    {
+      keys: ['machine learning', 'neural network', 'deep learning'],
       title: 'Machine Learning & Neural Networks',
       tldr: 'Machine learning trains mathematical models on examples to recognize patterns and make predictions without hard-coded rules.',
       analogy: 'Like teaching a child to recognize dogs by showing thousands of labeled photos until they learn the features.',
       steps: ['Collect & clean data', 'Train weights via loss minimization (gradient descent)', 'Evaluate on unseen test data'],
     },
+    {
+      keys: ['transformer', 'llm', 'attention', 'large language model'],
+      title: 'Transformers & LLMs',
+      tldr: 'Transformers process sequences in parallel using **self-attention**, allowing LLMs to weigh relationships between all tokens in context.',
+      analogy: 'Reading a whole sentence at once and drawing spotlight beams between related words (e.g., pronouns and their nouns).',
+      steps: ['Tokenization → Embeddings + Positional Encoding', 'Multi-Head Self-Attention + Feed-Forward layers', 'Next-token probability prediction'],
+    },
+    {
+      keys: ['rag', 'retrieval augmented', 'embeddings', 'vector database'],
+      title: 'RAG & Vector Embeddings',
+      tldr: 'Retrieval-Augmented Generation (RAG) searches your documents using vector embeddings and injects relevant passages into the prompt before generating an answer.',
+      analogy: 'Taking an open-book exam where you look up the exact textbook page before writing your answer.',
+      steps: ['Chunk documents → Compute embeddings → Store in vector index', 'Retrieve top-k chunks for the query → Ground the response'],
+    },
+    {
+      keys: ['overfitting', 'bias variance', 'underfitting'],
+      title: 'Overfitting vs. Underfitting',
+      tldr: 'Overfitting happens when a model memorizes training noise and fails on new data; underfitting means the model is too simple to capture the pattern.',
+      analogy: 'Memorizing exact practice-test answers (overfitting) vs. not studying enough (underfitting).',
+      steps: ['Prevent overfitting with **validation splits**, **regularization**, **dropout**, and **more data**'],
+    },
+    {
+      keys: ['sky blue', 'rayleigh'],
+      title: 'Why Is the Sky Blue?',
+      tldr: 'Sunlight contains all colors, and Earth’s atmosphere scatters shorter **blue** wavelengths much more strongly than longer red wavelengths (**Rayleigh scattering**).',
+      analogy: 'Small ocean waves bounce off tiny pebbles while long swells pass right over them.',
+      steps: ['Blue light (~450nm) scatters ~10× more than red light (~700nm)', 'At sunset, light travels through more atmosphere, leaving reds and oranges'],
+    },
+    {
+      keys: ['photosynthesis'],
+      title: 'Photosynthesis',
+      tldr: 'Plants convert sunlight, water (`H₂O`), and carbon dioxide (`CO₂`) into glucose (energy) and oxygen (`O₂`).',
+      analogy: 'Solar-powered sugar factories inside plant leaves.',
+      steps: ['**Light-dependent reactions** (in thylakoids) split water and make ATP/NADPH', '**Calvin cycle** fixes `CO₂` into glucose'],
+    },
+    {
+      keys: ['pomodoro', 'time management', 'productivity'],
+      title: 'Pomodoro Technique',
+      tldr: 'Work with full focus for **25 minutes**, then take a **5-minute break**; after 4 cycles, take a 15–30 minute rest.',
+      analogy: 'Sprinting in manageable intervals instead of burning out in a marathon.',
+      steps: ['Pick 1 clear task → 25m timer → 5m break → Repeat'],
+    },
   ];
+
+  const TECH_PROFILES = {
+    python: { label: 'Python', typing: 'Dynamic, strongly typed', perf: 'Moderate (interpreted, fast C extensions)', learning: 'Very gentle', best: 'AI/ML, data science, scripting, rapid backend APIs', tradeoff: 'Slower raw CPU loops; GIL in standard CPython' },
+    javascript: { label: 'JavaScript', typing: 'Dynamic, weakly typed', perf: 'Fast (JIT V8)', learning: 'Gentle', best: 'Web frontends, Node.js APIs, full-stack', tradeoff: 'Runtime type surprises without TypeScript' },
+    typescript: { label: 'TypeScript', typing: 'Static structural types', perf: 'Fast (compiles to JS)', learning: 'Moderate', best: 'Large web apps, maintainable APIs, shared teams', tradeoff: 'Build/compile step and type-system complexity' },
+    rust: { label: 'Rust', typing: 'Static, ownership & lifetimes', perf: 'C/C++-level native speed', learning: 'Steep (borrow checker)', best: 'Systems programming, high-throughput backends, WebAssembly', tradeoff: 'Longer initial compile & learning curve' },
+    go: { label: 'Go', typing: 'Static, simple', perf: 'Fast compiled native', learning: 'Gentle', best: 'Microservices, cloud CLIs, concurrent network servers', tradeoff: 'Verbose error handling; fewer abstractions' },
+    java: { label: 'Java', typing: 'Static, OOP', perf: 'Fast (JVM JIT)', learning: 'Moderate', best: 'Enterprise backends, Android, large distributed systems', tradeoff: 'Higher memory footprint and boilerplate' },
+    'c++': { label: 'C++', typing: 'Static, manual/RAII', perf: 'Maximum native control', learning: 'Steep', best: 'Game engines, embedded, HFT, compilers', tradeoff: 'Memory-safety pitfalls if misused' },
+    sql: { label: 'SQL', typing: 'Strict relational schema', perf: 'Fast indexed joins & ACID', learning: 'Gentle to moderate', best: 'Transactional data, complex relationships, reporting', tradeoff: 'Schema migrations; harder horizontal sharding' },
+    nosql: { label: 'NoSQL', typing: 'Flexible / schema-less', perf: 'High write/read scale', learning: 'Gentle', best: 'Unstructured documents, caching, massive scale', tradeoff: 'Limited cross-collection joins & eventual consistency' },
+    postgresql: { label: 'PostgreSQL', typing: 'Relational + JSONB', perf: 'Strong ACID & indexing', learning: 'Moderate', best: 'General-purpose production apps, analytics, geospatial', tradeoff: 'Vertical-first scaling compared to distributed NoSQL' },
+    mongodb: { label: 'MongoDB', typing: 'JSON-like BSON documents', perf: 'Fast document reads/writes', learning: 'Gentle', best: 'Rapidly evolving schemas, content catalogs', tradeoff: 'Denormalization needed for relational queries' },
+    redis: { label: 'Redis', typing: 'In-memory key-value / structures', perf: 'Sub-millisecond latency', learning: 'Gentle', best: 'Caching, rate limiting, sessions, pub/sub queues', tradeoff: 'RAM-bound dataset size' },
+    react: { label: 'React', typing: 'UI Library (JSX + hooks)', perf: 'Virtual DOM', learning: 'Moderate', best: 'Ecosystem depth, SPAs, React Native', tradeoff: 'Requires choosing router/state libraries' },
+    vue: { label: 'Vue', typing: 'Progressive Framework (SFCs)', perf: 'Fine-grained reactivity', learning: 'Gentle', best: 'Fast onboarding, clean templates + reactivity', tradeoff: 'Smaller job market than React' },
+    svelte: { label: 'Svelte', typing: 'Compiler-based UI', perf: 'No Virtual DOM overhead', learning: 'Gentle', best: 'Lightweight, ultra-fast interactive web apps', tradeoff: 'Smaller third-party ecosystem' },
+    rest: { label: 'REST', typing: 'HTTP verbs + resource URLs', perf: 'Cacheable via HTTP', learning: 'Gentle', best: 'Public APIs, CRUD services, simple caching', tradeoff: 'Over-fetching or multiple round-trips' },
+    graphql: { label: 'GraphQL', typing: 'Strongly typed schema', perf: 'Single-query exact fields', learning: 'Moderate', best: 'Complex nested UIs, mobile clients', tradeoff: 'HTTP caching & N+1 resolver complexity' },
+    grpc: { label: 'gRPC', typing: 'Protobuf binary contracts', perf: 'Ultra-fast HTTP/2', learning: 'Moderate', best: 'Internal microservice-to-microservice calls', tradeoff: 'Less human-readable; requires browser proxy' },
+    docker: { label: 'Docker', typing: 'Container runtime/packaging', perf: 'Near-native OS isolation', learning: 'Gentle', best: 'Packaging & running apps identically everywhere', tradeoff: 'Single-host focus without an orchestrator' },
+    kubernetes: { label: 'Kubernetes', typing: 'Cluster orchestrator', perf: 'Auto-scaling & self-healing', learning: 'Steep', best: 'Multi-node production fleets', tradeoff: 'Significant operational complexity for small apps' },
+    tcp: { label: 'TCP', typing: 'Connection-oriented', perf: 'Reliable, ordered delivery', learning: '—', best: 'Web, APIs, databases, file transfers', tradeoff: 'Handshake & retransmission latency' },
+    udp: { label: 'UDP', typing: 'Connectionless', perf: 'Minimal overhead, lowest latency', learning: '—', best: 'Gaming, live video/voice, DNS', tradeoff: 'Packets can drop or arrive out of order' },
+    'git merge': { label: 'git merge', typing: 'Preserves full branch history', perf: 'Non-destructive', learning: 'Gentle', best: 'Shared branches & audit trails', tradeoff: 'Creates merge commits' },
+    'git rebase': { label: 'git rebase', typing: 'Rewrites linear history', perf: 'Clean commit graph', learning: 'Moderate', best: 'Local feature branches before PR', tradeoff: 'Never rebase shared public history' },
+  };
+
+  function cleanComparisonSubject(raw, isLeft) {
+    let s = String(raw || '').trim();
+    if (isLeft) {
+      s = s.replace(/^(?:please\s+)?(?:compare|contrast|difference\s+between|what\s+is\s+the\s+difference\s+between|which\s+is\s+better[:,]?\s*)\s+/i, '');
+    } else {
+      s = s.replace(/\s+(?:for|in|when|to|on)\s+.+$/i, '');
+    }
+    return s.replace(/[?.!,;:]+$/, '').trim();
+  }
 
   function tryConceptOrComparison(userText, prefs) {
     const lower = userText.toLowerCase();
+
+    // 1. Check structured comparisons first if "vs" or "difference between" is present
+    const vsMatch = userText.match(/(.{2,45}?)\s+(?:vs\.?|versus)\s+(.{2,55})/i) ||
+      userText.match(/difference\s+between\s+(.{2,35}?)\s+and\s+(.{2,45})/i);
+    if (vsMatch) {
+      const contextMatch = vsMatch[2].match(/\s+(for\s+.+)$/i);
+      const contextNote = contextMatch ? ` (${contextMatch[1].trim().replace(/[?.!]+$/, '')})` : '';
+      const a = cleanComparisonSubject(vsMatch[1], true);
+      const b = cleanComparisonSubject(vsMatch[2], false);
+      if (a && b) {
+        const profA = TECH_PROFILES[a.toLowerCase()];
+        const profB = TECH_PROFILES[b.toLowerCase()];
+        if (profA && profB) {
+          return (
+            `### ${profA.label} vs. ${profB.label}${contextNote}\n\n` +
+            `| Dimension | ${profA.label} | ${profB.label} |\n| --- | --- | --- |\n` +
+            `| **Model / Typing** | ${profA.typing} | ${profB.typing} |\n` +
+            `| **Performance** | ${profA.perf} | ${profB.perf} |\n` +
+            `| **Learning Curve** | ${profA.learning} | ${profB.learning} |\n` +
+            `| **Best For** | ${profA.best} | ${profB.best} |\n` +
+            `| **Trade-off** | ${profA.tradeoff} | ${profB.tradeoff} |`
+          );
+        }
+        return (
+          `### ${a} vs. ${b}${contextNote}\n\n` +
+          `| Dimension | ${a} | ${b} |\n| --- | --- | --- |\n` +
+          (profA || profB
+            ? `| **Strengths** | ${profA ? profA.best : `Core ${a} strengths`} | ${profB ? profB.best : `Core ${b} strengths`} |\n` +
+              `| **Trade-off** | ${profA ? profA.tradeoff : `Evaluate ${a} ecosystem & cost`} | ${profB ? profB.tradeoff : `Evaluate ${b} ecosystem & cost`} |`
+            : `| **Primary Use** | Choose **${a}** when its ecosystem & workflow fit your team | Choose **${b}** when its specialized strengths matter most |\n` +
+              `| **Decision Rule** | Prototype a small slice in ${a} and measure latency, DX, and maintenance | Compare against ${b} on the same criteria |`) +
+          '\n\n*Enable **🌐 Internet** if you want live benchmarks and recent articles.*'
+        );
+      }
+    }
+
+    // 2. Match CONCEPT_KB via exact regex or stemmed token scoring
     for (const c of CONCEPT_KB) {
       if (c.keys.some((k) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lower))) {
         const parts = [`### ${c.title}`, c.tldr];
         if (!prefs.concise || prefs.tutor) parts.push(`**Analogy:** ${c.analogy}`);
         parts.push('**Key Points:**\n' + c.steps.map((s) => `- ${s}`).join('\n'));
+        if (c.code && !prefs.concise) parts.push(c.code);
         return parts.join('\n\n');
       }
     }
 
-    const vsMatch = userText.match(/\b([a-zA-Z0-9 .+#-]{2,24})\s+vs\.?\s+([a-zA-Z0-9 .+#-]{2,24})\b/i);
-    if (vsMatch) {
-      const a = vsMatch[1].trim();
-      const b = vsMatch[2].trim();
+    const qTokens = tokenizeKeywords(userText);
+    if (qTokens.length >= 2) {
+      let best = null;
+      let bestScore = 0;
+      for (const c of CONCEPT_KB) {
+        const sc = scoreOverlap(qTokens, `${c.title} ${c.keys.join(' ')}`);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = c;
+        }
+      }
+      if (best && bestScore >= 0.48) {
+        const parts = [`### ${best.title}`, best.tldr];
+        if (!prefs.concise || prefs.tutor) parts.push(`**Analogy:** ${best.analogy}`);
+        parts.push('**Key Points:**\n' + best.steps.map((s) => `- ${s}`).join('\n'));
+        return parts.join('\n\n');
+      }
+    }
+
+    return '';
+  }
+
+  // -------------------- Smart Code Synthesis & Debugging --------------------
+  const CODE_RECIPES = [
+    {
+      match: /\breverse\s+(?:a\s+)?linked\s+list\b/i,
+      title: 'Reverse a Singly Linked List',
+      python: '```python\nclass ListNode:\n    def __init__(self, val=0, next=None):\n        self.val = val\n        self.next = next\n\ndef reverse_list(head: ListNode | None) -> ListNode | None:\n    prev, curr = None, head\n    while curr:\n        nxt = curr.next\n        curr.next = prev\n        prev = curr\n        curr = nxt\n    return prev\n```',
+      javascript: '```javascript\nfunction reverseList(head) {\n  let prev = null;\n  let curr = head;\n  while (curr) {\n    const next = curr.next;\n    curr.next = prev;\n    prev = curr;\n    curr = next;\n  }\n  return prev;\n}\n```',
+      note: 'Time: `O(n)` · Space: `O(1)` in-place pointer reversal.',
+    },
+    {
+      match: /\bbinary\s+search\b/i,
+      title: 'Binary Search',
+      python: '```python\ndef binary_search(nums: list[int], target: int) -> int:\n    lo, hi = 0, len(nums) - 1\n    while lo <= hi:\n        mid = (lo + hi) // 2\n        if nums[mid] == target:\n            return mid\n        if nums[mid] < target:\n            lo = mid + 1\n        else:\n            hi = mid - 1\n    return -1\n```',
+      javascript: '```javascript\nfunction binarySearch(nums, target) {\n  let lo = 0, hi = nums.length - 1;\n  while (lo <= hi) {\n    const mid = (lo + hi) >> 1;\n    if (nums[mid] === target) return mid;\n    if (nums[mid] < target) lo = mid + 1;\n    else hi = mid - 1;\n  }\n  return -1;\n}\n```',
+      note: 'Requires sorted input. Time: `O(log n)` · Space: `O(1)`.',
+    },
+    {
+      match: /\btwo\s*sum\b/i,
+      title: 'Two Sum (Hash Map)',
+      python: '```python\ndef two_sum(nums: list[int], target: int) -> list[int]:\n    seen: dict[int, int] = {}\n    for i, n in enumerate(nums):\n        comp = target - n\n        if comp in seen:\n            return [seen[comp], i]\n        seen[n] = i\n    return []\n```',
+      javascript: '```javascript\nfunction twoSum(nums, target) {\n  const seen = new Map();\n  for (let i = 0; i < nums.length; i++) {\n    const comp = target - nums[i];\n    if (seen.has(comp)) return [seen.get(comp), i];\n    seen.set(nums[i], i);\n  }\n  return [];\n}\n```',
+      note: 'Time: `O(n)` · Space: `O(n)`.',
+    },
+    {
+      match: /\bdebounce\b/i,
+      title: 'Debounce Utility',
+      javascript: '```javascript\nfunction debounce(fn, delayMs = 250) {\n  let timer = null;\n  return function (...args) {\n    clearTimeout(timer);\n    timer = setTimeout(() => fn.apply(this, args), delayMs);\n  };\n}\n```',
+      python: '```python\nimport threading\n\ndef debounce(wait_sec: float):\n    def decorator(fn):\n        timer = None\n        def debounced(*args, **kwargs):\n            nonlocal timer\n            if timer:\n                timer.cancel()\n            timer = threading.Timer(wait_sec, fn, args=args, kwargs=kwargs)\n            timer.start()\n        return debounced\n    return decorator\n```',
+      note: 'Delays execution until calls pause for `delayMs`.',
+    },
+    {
+      match: /\bfibonacci\b/i,
+      title: 'Fibonacci (Iterative O(n))',
+      python: '```python\ndef fib(n: int) -> int:\n    if n <= 1:\n        return n\n    a, b = 0, 1\n    for _ in range(2, n + 1):\n        a, b = b, a + b\n    return b\n```',
+      javascript: '```javascript\nfunction fib(n) {\n  if (n <= 1) return n;\n  let a = 0, b = 1;\n  for (let i = 2; i <= n; i++) [a, b] = [b, a + b];\n  return b;\n}\n```',
+      note: 'Time: `O(n)` · Space: `O(1)`.',
+    },
+    {
+      match: /\bpalindrome\b/i,
+      title: 'Palindrome Check',
+      python: '```python\ndef is_palindrome(s: str) -> bool:\n    cleaned = "".join(c.lower() for c in s if c.isalnum())\n    return cleaned == cleaned[::-1]\n```',
+      javascript: '```javascript\nfunction isPalindrome(s) {\n  const c = s.toLowerCase().replace(/[^a-z0-9]/g, "");\n  return c === [...c].reverse().join("");\n}\n```',
+      note: 'Ignores punctuation, spaces, and case.',
+    },
+    {
+      match: /\b(?:fetch|api|http)\b.*\b(retry|timeout)\b|\b(retry|timeout)\b.*\b(fetch|api|http)\b/i,
+      title: 'Fetch with Timeout & Retry',
+      javascript: '```javascript\nasync function fetchWithRetry(url, { retries = 3, timeoutMs = 5000 } = {}) {\n  for (let attempt = 0; attempt < retries; attempt++) {\n    const ctrl = new AbortController();\n    const timer = setTimeout(() => ctrl.abort(), timeoutMs);\n    try {\n      const res = await fetch(url, { signal: ctrl.signal });\n      if (!res.ok) throw new Error(`HTTP ${res.status}`);\n      return await res.json();\n    } catch (err) {\n      if (attempt === retries - 1) throw err;\n      await new Promise((r) => setTimeout(r, 300 * 2 ** attempt));\n    } finally {\n      clearTimeout(timer);\n    }\n  }\n}\n```',
+      python: '```python\nimport time, urllib.request\n\ndef fetch_with_retry(url: str, retries: int = 3, timeout: int = 5) -> str:\n    for attempt in range(retries):\n        try:\n            with urllib.request.urlopen(url, timeout=timeout) as resp:\n                return resp.read().decode("utf-8")\n        except Exception:\n            if attempt == retries - 1:\n                raise\n            time.sleep(0.3 * (2 ** attempt))\n```',
+      note: 'Uses exponential backoff and cleans up abort timers.',
+    },
+    {
+      match: /\b(organize|downloads|folder|sort files)\b/i,
+      title: 'Python File Organizer',
+      python: '```python\nfrom pathlib import Path\nimport shutil\n\nCATEGORIES = {\n    "Images": {".png", ".jpg", ".jpeg", ".gif", ".webp"},\n    "Documents": {".pdf", ".docx", ".txt", ".md", ".csv"},\n    "Archives": {".zip", ".tar", ".gz", ".7z"},\n    "Code": {".py", ".js", ".ts", ".html", ".css", ".json"},\n}\n\ndef organize_folder(target: Path) -> None:\n    for item in target.iterdir():\n        if not item.is_file():\n            continue\n        folder = next((k for k, exts in CATEGORIES.items() if item.suffix.lower() in exts), "Other")\n        dest = target / folder\n        dest.mkdir(exist_ok=True)\n        shutil.move(str(item), str(dest / item.name))\n\nif __name__ == "__main__":\n    organize_folder(Path.home() / "Downloads")\n```',
+      note: 'Safely groups files by extension without touching subdirectories.',
+    },
+    {
+      match: /\bsort\b.*\b(merge|quick)|mergesort|quicksort\b/i,
+      title: 'Quicksort / Mergesort',
+      python: '```python\ndef quicksort(arr: list[int]) -> list[int]:\n    if len(arr) <= 1:\n        return arr\n    pivot = arr[len(arr) // 2]\n    left = [x for x in arr if x < pivot]\n    mid = [x for x in arr if x == pivot]\n    right = [x for x in arr if x > pivot]\n    return quicksort(left) + mid + quicksort(right)\n```',
+      javascript: '```javascript\nfunction quicksort(arr) {\n  if (arr.length <= 1) return arr;\n  const pivot = arr[Math.floor(arr.length / 2)];\n  return [\n    ...quicksort(arr.filter((x) => x < pivot)),\n    ...arr.filter((x) => x === pivot),\n    ...quicksort(arr.filter((x) => x > pivot)),\n  ];\n}\n```',
+      note: 'Average time: `O(n log n)`.',
+    },
+    {
+      match: /\bemail\s+regex|validate\s+email\b/i,
+      title: 'Email Validation Regex',
+      javascript: '```javascript\nconst EMAIL_RE = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\nconst isValidEmail = (s) => EMAIL_RE.test(String(s).trim());\n```',
+      python: '```python\nimport re\nEMAIL_RE = re.compile(r"^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")\ndef is_valid_email(s: str) -> bool:\n    return bool(EMAIL_RE.match(s.strip()))\n```',
+      note: 'Pragmatic client/server format check; confirm ownership via verification email.',
+    },
+  ];
+
+  function tryCodingAnswer(userText, prefs) {
+    const lower = userText.toLowerCase();
+    if (!/\b(code|script|function|program|write|build|implement|debug|fix|error|bug|regex|query|sql|python|javascript|typescript|html|css|bash|powershell|linked list|binary search|two sum|debounce|fibonacci|palindrome|quicksort|mergesort)\b/i.test(lower)) {
+      return '';
+    }
+
+    // 1. Targeted Debugging Guides
+    if (/\b(cannot read propert|undefined is not|typeerror|null)\b/i.test(lower)) {
       return (
-        `### ${a} vs. ${b}\n\n` +
-        `| Dimension | ${a} | ${b} |\n| --- | --- | --- |\n` +
-        `| **Best For** | Structured/core ${a} workflows | Flexible/specialized ${b} workflows |\n` +
-        `| **Trade-off** | Check ecosystem & learning curve | Check performance & maintenance |\n\n` +
-        '*Check **🌐 Internet** for live benchmarks and up-to-date comparisons!*'
+        '### Fixing `TypeError` / `undefined` Access\n\n' +
+        '```javascript\nconst value = obj?.nested?.field ?? "fallback";\n```\n\n' +
+        '- Guard async or nullable data before reading properties (`if (!data) return;`).'
+      );
+    }
+    if (/\b(eaddrinuse|address already in use)\b/i.test(lower)) {
+      return (
+        '### Fixing `EADDRINUSE` (Port Already in Use)\n\n' +
+        '- Find and stop the process holding the port, or switch your server to an unused port (e.g., `8001`).\n' +
+        '- On Windows PowerShell: `Get-NetTCPConnection -LocalPort 8000 | Select-Object OwningProcess`'
+      );
+    }
+    if (/\b(syntaxerror.*json|unexpected token.*json|json\.parse)\b/i.test(lower)) {
+      return (
+        '### Fixing `JSON.parse` SyntaxError\n\n' +
+        '- Usually caused by trailing commas, single quotes, or an HTML error page returned instead of JSON.\n' +
+        '- Check `res.ok` and `res.headers.get("content-type")` before calling `await res.json()`.'
+      );
+    }
+    if (/\b(keyerror|indexerror|modulenotfounderror)\b/i.test(lower)) {
+      return (
+        '### Fixing Python `KeyError` / `IndexError` / `ModuleNotFoundError`\n\n' +
+        '- `KeyError`: use `d.get("key", default)` instead of `d["key"]`.\n' +
+        '- `IndexError`: check `if idx < len(items):` before indexing.\n' +
+        '- `ModuleNotFoundError`: ensure your virtual environment is active and run `pip install <package>`.'
+      );
+    }
+
+    const lang = prefs.preferredLang ||
+      (/\bpython\b/i.test(lower) ? 'python'
+        : /\btypescript\b/i.test(lower) ? 'typescript'
+          : /\bsql\b/i.test(lower) ? 'sql'
+            : /\bhtml|css\b/i.test(lower) ? 'html'
+              : 'javascript');
+
+    // 2. Match curated CODE_RECIPES
+    for (const r of CODE_RECIPES) {
+      if (r.match.test(lower)) {
+        const snippet = r[lang] || r.javascript || r.python;
+        return `### ${r.title}\n\n${snippet}\n\n${r.note}`;
+      }
+    }
+
+    if (lang === 'sql' && /\b(select|join|group|table|query)\b/i.test(lower)) {
+      return (
+        '### SQL Query Template\n\n' +
+        '```sql\nSELECT u.id, u.name, COUNT(o.id) AS total_orders\nFROM users u\nLEFT JOIN orders o ON o.user_id = u.id\nWHERE u.active = TRUE\nGROUP BY u.id, u.name\nORDER BY total_orders DESC\nLIMIT 25;\n```'
       );
     }
 
     return '';
   }
 
-  function tryCodingAnswer(userText, prefs) {
-    const lower = userText.toLowerCase();
-    if (!/\b(code|script|function|program|write|build|implement|debug|fix|error|bug|regex|query|sql|python|javascript|typescript|html|css|bash|powershell)\b/i.test(lower)) {
-      return '';
-    }
-
-    if (/\b(cannot read propert|undefined is not|typeerror|null)\b/i.test(lower)) {
-      return (
-        '### Fixing `TypeError` / `undefined` Access\n\n' +
-        '```javascript\nconst value = obj?.nested?.field ?? "fallback";\n```\n\n' +
-        '- Guard async data before reading properties (`if (!data) return;`).'
-      );
-    }
-
-    const lang = prefs.preferredLang || (/\bpython\b/i.test(lower) ? 'python' : /\bsql\b/i.test(lower) ? 'sql' : /\bhtml|css\b/i.test(lower) ? 'html' : 'javascript');
-    if (/\b(organize|downloads|folder|files|sort files)\b/i.test(lower)) {
-      return (
-        '### Python File Organizer\n\n' +
-        '```python\nfrom pathlib import Path\nimport shutil\n\nCATEGORIES = {\n    "Images": {".png", ".jpg", ".jpeg", ".gif", ".webp"},\n    "Documents": {".pdf", ".docx", ".txt", ".md", ".csv"},\n    "Archives": {".zip", ".tar", ".gz", ".7z"},\n    "Code": {".py", ".js", ".ts", ".html", ".css", ".json"},\n}\n\ndef organize_folder(target: Path) -> None:\n    for item in target.iterdir():\n        if not item.is_file():\n            continue\n        folder = next((k for k, exts in CATEGORIES.items() if item.suffix.lower() in exts), "Other")\n        dest = target / folder\n        dest.mkdir(exist_ok=True)\n        shutil.move(str(item), str(dest / item.name))\n\nif __name__ == "__main__":\n    organize_folder(Path.home() / "Downloads")\n```'
-      );
-    }
-    if (lang === 'sql') {
-      return '```sql\nSELECT id, name, created_at\nFROM items\nWHERE status = \'active\'\nORDER BY created_at DESC\nLIMIT 25;\n```';
-    }
-    if (lang === 'python') {
-      return '```python\ndef process(items: list[str]) -> list[str]:\n    return list(dict.fromkeys(s.strip() for s in items if s.strip()))\n```';
-    }
-    if (lang === 'typescript') {
-      return '```typescript\nexport async function fetchJson<T>(url: string): Promise<T> {\n  const res = await fetch(url);\n  if (!res.ok) throw new Error(`HTTP ${res.status}`);\n  return (await res.json()) as T;\n}\n```';
-    }
-    return '```javascript\nexport function runTask(input) {\n  const cleaned = String(input ?? "").trim();\n  return cleaned ? { ok: true, result: cleaned } : { ok: false, error: "Empty input" };\n}\n```';
-  }
-
   function tryWritingOrFollowUp(userText, history, prefs) {
     const lower = userText.toLowerCase();
     const lastBot = [...history].reverse().find((m) => m.role === 'assistant')?.text || '';
+    const lastUser = [...history].reverse().find((m) => m.role === 'user' && m.text !== userText)?.text || '';
 
-    if (lastBot && /\b(shorter|summarize|tldr|tl;dr|bullet|bullets)\b/i.test(lower) && userText.length < 60) {
+    if (/\bwhat\s+did\s+i\s+(?:just\s+)?ask\b/i.test(lower)) {
+      return lastUser
+        ? `Your previous message was:\n> ${lastUser}`
+        : "This is your first message in this conversation.";
+    }
+
+    if (lastBot && /\b(shorter|summarize|tldr|tl;dr|bullet|bullets)\b/i.test(lower) && userText.length < 70) {
       const sents = lastBot.replace(/[#*`>]/g, '').split(/(?<=[.!?])\s+/).filter((s) => s.length > 15);
       return '**Summary:**\n' + sents.slice(0, 3).map((s) => `- ${s.trim()}`).join('\n');
     }
@@ -1107,6 +2466,16 @@
     }
 
     if (/\b(ideas|brainstorm|projects|plan|checklist|schedule|roadmap|steps)\b/i.test(lower)) {
+      if (/\b(web|html|css|javascript|weekend)\b/i.test(lower)) {
+        return (
+          '### 5 Weekend Web Project Ideas\n\n' +
+          '1. **Pomodoro + Ambient Soundboard** — Focus timer with Web Audio API rain/cafe noise.\n' +
+          '2. **Markdown Note & Flashcard App** — LocalStorage persistence + spaced-repetition quiz mode.\n' +
+          '3. **CSV / JSON Data Explorer** — Drag-and-drop table viewer with instant chart summaries.\n' +
+          '4. **CSS Grid & Flexbox Playground** — Live visual editor that exports clean CSS.\n' +
+          '5. **Personal Habit Tracker** — Streak heatmap calendar with exportable JSON backups.'
+        );
+      }
       return (
         '### Actionable Plan\n\n' +
         '1. **Define the core goal** in one sentence.\n' +
@@ -1133,7 +2502,19 @@
       runtime.updateStreamingMessageDOM(assistantMsg);
     };
 
-    logThought(`1. PrismBot 1.0 analyzing request${internetEnabled ? ' (Internet enabled)' : ''}...`);
+    const streamBuiltInText = async (replyText) => {
+      assistantMsg.prismbotBrain = 'builtin';
+      assistantMsg.prismbotModel = 'PrismBot 2.0';
+      runtime.markThinkingDone(assistantMsg);
+      for (const tok of replyText.split(/(\s+)/)) {
+        if (signal.aborted) break;
+        assistantMsg.text += tok;
+        runtime.updateStreamingMessageDOM(assistantMsg);
+        await new Promise((r) => setTimeout(r, 8));
+      }
+    };
+
+    logThought(`1. PrismBot 2.0 analyzing request${internetEnabled ? ' (Internet enabled)' : ''}...`);
 
     // Handle in-chat training: "remember that ..." / "learn that ..."
     const learnMatch = userText.match(/^(?:remember|learn)\s+(?:that\s+)?(.{4,260})$/i);
@@ -1141,23 +2522,63 @@
       const fact = learnMatch[1].trim();
       saveLearnedFact(fact);
       logThought(`2. Saved new training fact: "${fact}"`);
-      runtime.markThinkingDone(assistantMsg);
-      const reply = `Got it — I've learned that:\n> **${fact}**\n\nI will remember and apply this in future conversations.`;
-      for (const tok of reply.split(/(\s+)/)) {
-        if (signal.aborted) break;
-        assistantMsg.text += tok;
-        runtime.updateStreamingMessageDOM(assistantMsg);
-        await new Promise((r) => setTimeout(r, 10));
-      }
+      await streamBuiltInText(
+        `Got it — I've learned that:\n> **${fact}**\n\nI will remember and apply this in future conversations.`
+      );
       return;
     }
 
-    const matchedMemory = findMatchingMemory(userText, prefs, runtime.dotMemory || []);
-    if (matchedMemory.length > 0) {
-      logThought(`2. Retrieved ${matchedMemory.length} matching training/memory rule(s).`);
+    // Handle "forget ..."
+    const forgetMatch = userText.match(/^forget\s+(?:about\s+|that\s+)?(.{2,120})$/i);
+    if (forgetMatch) {
+      const target = forgetMatch[1].trim().toLowerCase();
+      const facts = loadLearnedFacts();
+      const removed = [];
+      for (let idx = facts.length - 1; idx >= 0; idx--) {
+        if (facts[idx].toLowerCase().includes(target)) {
+          removed.push(facts[idx]);
+          deleteLearnedFact(idx);
+        }
+      }
+      logThought(`2. Removed ${removed.length} matching fact(s).`);
+      await streamBuiltInText(
+        removed.length > 0
+          ? `Forgot ${removed.length} memory item(s):\n${removed.map((r) => `- ~~${r}~~`).join('\n')}`
+          : `I didn't find any saved memory matching **"${forgetMatch[1].trim()}"**.`
+      );
+      return;
     }
 
-    const localTools = runLocalTools(userText);
+    const sessionFacts = extractSessionFacts(history);
+
+    // Handle memory recall: "what is my name", "what do you remember", "show memory"
+    if (/^(?:what\s+(?:is\s+my\s+name|do\s+you\s+(?:remember|know\s+about\s+me))|show\s+memory)\b/i.test(userText)) {
+      const learned = loadLearnedFacts();
+      const dotMem = Array.isArray(runtime.dotMemory) ? runtime.dotMemory.map((m) => m.text).filter(Boolean) : [];
+      const all = [...sessionFacts, ...learned, ...dotMem];
+      if (/what\s+is\s+my\s+name/i.test(userText)) {
+        const nameFact = all.find((f) => /name is/i.test(f));
+        await streamBuiltInText(
+          nameFact
+            ? `From our conversation: **${nameFact.replace(/^User's name is\s+/i, 'Your name is ')}**.`
+            : "I don't know your name yet — tell me (`my name is ...` or `remember that my name is ...`) and I'll remember it!"
+        );
+        return;
+      }
+      await streamBuiltInText(
+        all.length > 0
+          ? `### 🧠 What I Remember\n\n${all.slice(0, 12).map((f) => `- ${f}`).join('\n')}`
+          : 'No saved memories yet. Say `remember that ...` anytime to teach me!'
+      );
+      return;
+    }
+
+    const matchedMemory = findMatchingMemory(userText, prefs, runtime.dotMemory || [], sessionFacts);
+    if (matchedMemory.length > 0) {
+      logThought(`2. Retrieved ${matchedMemory.length} matching memory/rule(s).`);
+    }
+
+    const localTools = runLocalTools(userText, history);
     localTools.forEach((t) => logThought(`• Tool [${t.tool}] → ${t.result}`));
 
     const textUtilOut = tryTextUtility(userText);
@@ -1178,16 +2599,15 @@
       } else {
         logThought('   No live web content returned.');
       }
-    } else if (navIntent.isNav) {
+    } else if (navIntent.explicitNav) {
       navBlockedNotice =
         '🌐 **Internet access is currently unchecked.** Check the **🌐 Internet** box in the composer toolbar below if you want me to search the web or navigate to that page.';
     }
 
     const sections = [];
     updateRollingSummary(chat);
-    if (navBlockedNotice) {
-      sections.push(navBlockedNotice);
-    } else {
+
+    if (!navBlockedNotice) {
       const taskTier = detectTaskTier(userText, attachmentReports);
       const groundedSystemPrompt = buildGroundedSystemPrompt(
         runtime,
@@ -1197,7 +2617,8 @@
         attachmentReports,
         webData,
         chat.prismbotSummary || '',
-        internetEnabled
+        internetEnabled,
+        sessionFacts
       );
 
       if (runtime.settings && runtime.settings.prismbotWebGpu === true && isDesktopWebGpuEligible()) {
@@ -1260,37 +2681,33 @@
       sections.push('**From your PrismBot Training & Memory:**\n' + matchedMemory.map((m) => `- ${m}`).join('\n'));
     }
 
+    // Acknowledge natural user introductions/facts if nothing else matched
+    if (sections.length === 0 && sessionFacts.length > 0 && /\b(my name is|i am|i'm|i prefer|i use|working on)\b/i.test(userText)) {
+      sections.push(`Got it! Noted for our conversation:\n${sessionFacts.slice(-2).map((f) => `- ${f}`).join('\n')}`);
+    }
+
     if (sections.length === 0) {
       if (/^(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening))\b/i.test(userText)) {
         sections.push(
-          "Hey! I'm **PrismBot 1.0** — your independent built-in AI model (no API key needed).\n\n" +
-            '- **Files**: Attach CSV, JSON, code, logs, Markdown, PDF, or images and ask me to inspect, summarize, or find bugs.\n' +
-            '- **Internet Navigation**: Check **🌐 Internet** and ask me to search or `go to example.com` (then say `open link 2` to browse deeper).\n' +
-            '- **Tools & Training**: Ask math/stats/unit questions, or teach me anytime with `remember that ...`.'
+          "Hey! I'm **PrismBot 2.0** — your independent built-in AI model (no API key needed).\n\n" +
+            '- **Math & Logic**: Solve equations (`solve 2x + 5 = 17`), percentages (`15% off $80`), unit conversions, dates, and stats.\n' +
+            '- **Files & Code**: Attach CSV, JSON, code, logs, PDF, DOCX, XLSX, or images for deep local analysis.\n' +
+            '- **Web & Memory**: Check **🌐 Internet** for live search/navigation, or teach me with `remember that ...`.'
         );
       } else {
         sections.push(
-          `### PrismBot 1.0\n\n` +
-            `I processed: **“${userText.slice(0, 140)}”**\n\n` +
-            '- Check **🌐 Internet** if you want me to search the web or navigate to a URL.\n' +
-            '- Attach a file (code, CSV, JSON, text, image) to inspect it, or ask for code, explanations, math, or drafts.'
+          `### PrismBot 2.0\n\n` +
+            `I couldn't find an exact built-in match for **“${userText.slice(0, 140)}”**.\n\n` +
+            '- Check **🌐 Internet** so I can search the live web and read sources for you.\n' +
+            '- Or attach a file (code, CSV, JSON, PDF, text), ask a math/unit/date question, or request a coding or concept explanation.'
         );
       }
     }
 
-    const finalReply = sections.join('\n\n');
-    assistantMsg.prismbotBrain = 'builtin';
-    assistantMsg.prismbotModel = 'PrismBot 1.0';
-    runtime.markThinkingDone(assistantMsg);
-
-    for (const tok of finalReply.split(/(\s+)/)) {
-      if (signal.aborted) break;
-      assistantMsg.text += tok;
-      runtime.updateStreamingMessageDOM(assistantMsg);
-      await new Promise((r) => setTimeout(r, 10));
-    }
+    await streamBuiltInText(sections.join('\n\n'));
   }
 
+  // -------------------- Desktop WebGPU & Server Open-Weights Agentic Pipeline --------------------
   let webLlmEngine = null;
   let webLlmModelId = '';
   let webLlmStatus = {
@@ -1337,8 +2754,8 @@
 
   function detectTaskTier(userText, attachmentReports) {
     const text = String(userText || '');
-    if (text.length > 280 || (attachmentReports && attachmentReports.length > 0)) return 'strong';
-    if (/\b(code|debug|refactor|architecture|algorithm|implement|typescript|python|javascript|sql|proof|derive|compare|analyze)\b/i.test(text)) {
+    if (text.length > 220 || (attachmentReports && attachmentReports.length > 0)) return 'strong';
+    if (/\b(code|debug|refactor|architecture|algorithm|implement|typescript|python|javascript|sql|proof|derive|compare|analyze|solve|explain|why|how)\b/i.test(text)) {
       return 'strong';
     }
     return 'fast';
@@ -1352,16 +2769,20 @@
     attachmentReports,
     webData,
     rollingSummary = '',
-    internetEnabled = false
+    internetEnabled = false,
+    sessionFacts = []
   ) {
     const parts = [
-      'You are PrismBot, an independent, helpful, and concise AI assistant built into PrismChat (separate from Gemini).',
+      'You are PrismBot 2.0, an independent, accurate, and helpful AI assistant built into PrismChat (separate from Gemini). Ground your answers in the provided tool results, file analyses, and web sources.',
     ];
     if (runtime.settings?.systemPrompt) {
       parts.push(`User System Prompt:\n${runtime.settings.systemPrompt}`);
     }
-    if (runtime.settings?.prismbotTraining || prefs.customRules) {
-      parts.push(`PrismBot Training Rules:\n${runtime.settings?.prismbotTraining || prefs.customRules}`);
+    if (runtime.settings?.prismbotTraining || prefs.rawRules?.length) {
+      parts.push(`PrismBot Training Rules:\n${runtime.settings?.prismbotTraining || prefs.rawRules.join('\n')}`);
+    }
+    if (sessionFacts.length > 0) {
+      parts.push('Session Context:\n' + sessionFacts.map((f) => `- ${f}`).join('\n'));
     }
     if (rollingSummary) {
       parts.push(`Earlier Conversation Summary:\n${rollingSummary}`);
@@ -1370,15 +2791,16 @@
       parts.push('Relevant Memory:\n' + matchedMemory.map((m) => `- ${m}`).join('\n'));
     }
     if (localTools.length > 0) {
-      parts.push('Local Tool Results:\n' + localTools.map((t) => `- ${t.tool}: ${t.result}`).join('\n'));
+      parts.push('Local Tool Results (verified):\n' + localTools.map((t) => `- ${t.tool}: ${t.result}`).join('\n'));
     }
     if (attachmentReports.length > 0) {
       parts.push('Attached File Analysis:\n' + attachmentReports.join('\n\n').slice(0, 7500));
     }
     if (webData && (webData.pageExcerpt || webData.wikiSummary || webData.results?.length > 0)) {
       const webParts = [];
-      if (webData.pageTitle || webData.pageUrl) {
-        webParts.push(`Visited Page: ${webData.pageTitle || ''} (${webData.pageUrl || ''})`);
+      const visited = webData.visitedUrl || webData.pageUrl || '';
+      if (webData.pageTitle || visited) {
+        webParts.push(`Visited Page: ${webData.pageTitle || ''} (${visited})`);
       }
       if (webData.pageExcerpt) webParts.push(`Page Excerpt:\n${webData.pageExcerpt.slice(0, 3500)}`);
       if (webData.wikiSummary) webParts.push(`Reference Summary:\n${webData.wikiSummary.slice(0, 1500)}`);
@@ -1390,64 +2812,87 @@
       }
       parts.push('Live Web Context:\n' + webParts.join('\n\n'));
     }
-    const toolLines = ['<tool name="calc">expression</tool>'];
+    const toolLines = [
+      '<tool name="calc">expression</tool>',
+      '<tool name="solve">equation</tool>',
+      '<tool name="convert">10 km to miles</tool>',
+      '<tool name="save_memory">fact</tool>',
+    ];
     if (internetEnabled) {
       toolLines.unshift('<tool name="web_search">query</tool>', '<tool name="open_url">https://...</tool>');
     }
     parts.push(
-      `Optional Tool Calling: Only if you need extra data you don't have yet, output a single tag by itself: ${toolLines.join(' or ')}. Otherwise answer directly.`
+      `Optional Tool Calling: Only if you need extra data you don't have yet, output tool tag(s) by themselves: ${toolLines.join(' or ')}. Otherwise answer directly.`
     );
     return parts.join('\n\n');
   }
 
   function mergeSources(existing, incoming) {
     const out = Array.isArray(existing) ? [...existing] : [];
-    const seen = new Set(out.map((s) => s.url));
+    const seen = new Set(out.map((s) => s.uri || s.url).filter(Boolean));
     for (const s of incoming || []) {
-      if (s && s.url && !seen.has(s.url)) {
-        seen.add(s.url);
-        out.push(s);
+      const key = s?.uri || s?.url;
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        out.push({ title: s.title || key, uri: key });
       }
     }
     return out;
   }
 
   async function executeModelToolCall(rawOutput, internetEnabled, assistantMsg, signal, logThought) {
-    const m = String(rawOutput || '').match(/<tool\s+name=["'](web_search|open_url|calc)["']\s*>([\s\S]*?)<\/tool>/i);
-    if (!m) return null;
-    const toolName = m[1].toLowerCase();
-    const arg = m[2].trim();
-    if (!arg) return null;
+    const regex = /<tool\s+name=["'](web_search|open_url|calc|solve|convert|save_memory)["']\s*>([\s\S]*?)<\/tool>/gi;
+    const matches = [...String(rawOutput || '').matchAll(regex)];
+    if (!matches.length) return null;
 
-    if (toolName === 'calc') {
-      const val = evaluateMathExpression(arg);
-      logThought(`   Agent tool [calc] "${arg}" → ${val !== null ? val : 'invalid'}`);
-      return val !== null ? `Tool [calc] result for "${arg}": ${val}` : `Tool [calc] could not evaluate "${arg}".`;
-    }
+    const observations = [];
+    for (const m of matches.slice(0, 3)) {
+      const toolName = m[1].toLowerCase();
+      const arg = m[2].trim();
+      if (!arg) continue;
 
-    if ((toolName === 'web_search' || toolName === 'open_url') && internetEnabled) {
-      logThought(`   Agent tool [${toolName}] → ${arg}`);
-      const queryInput = toolName === 'open_url' ? `open ${arg}` : `search for ${arg}`;
-      const navData = await runWebNavigation(queryInput, signal);
-      if (navData?.sources?.length > 0) {
-        assistantMsg.sources = mergeSources(assistantMsg.sources, navData.sources);
+      if (toolName === 'calc') {
+        const val = evaluateMathExpression(arg);
+        logThought(`   Agent tool [calc] "${arg}" → ${val !== null ? val : 'invalid'}`);
+        observations.push(val !== null ? `Tool [calc] result for "${arg}": ${val}` : `Tool [calc] could not evaluate "${arg}".`);
+      } else if (toolName === 'solve') {
+        const res = solveEquation(arg);
+        logThought(`   Agent tool [solve] "${arg}" → ${res ? res.solution : 'invalid'}`);
+        observations.push(res ? `Tool [solve] "${arg}": ${res.solution} (${res.steps})` : `Tool [solve] could not solve "${arg}".`);
+      } else if (toolName === 'convert') {
+        const cm = arg.match(/(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z/]+)\s+(?:to|in|into|as)\s+°?\s*([a-zA-Z/]+)/i);
+        const res = cm ? convertSingleUnit(Number(cm[1]), cm[2], cm[3]) : null;
+        logThought(`   Agent tool [convert] "${arg}" → ${res || 'unsupported'}`);
+        observations.push(res ? `Tool [convert]: ${res}` : `Tool [convert] could not convert "${arg}".`);
+      } else if (toolName === 'save_memory') {
+        saveLearnedFact(arg);
+        logThought(`   Agent tool [save_memory] → "${arg}"`);
+        observations.push(`Tool [save_memory]: Saved "${arg}".`);
+      } else if ((toolName === 'web_search' || toolName === 'open_url') && internetEnabled) {
+        logThought(`   Agent tool [${toolName}] → ${arg}`);
+        const queryInput = toolName === 'open_url' ? `open ${arg}` : `search for ${arg}`;
+        const navData = await runWebNavigation(queryInput, signal);
+        if (navData?.sources?.length > 0) {
+          assistantMsg.sources = mergeSources(assistantMsg.sources, navData.sources);
+        }
+        const parts = [];
+        const visited = navData?.visitedUrl || navData?.pageUrl || '';
+        if (navData?.pageTitle || visited) {
+          parts.push(`Page: ${navData.pageTitle || ''} (${visited})`);
+        }
+        if (navData?.pageExcerpt) {
+          parts.push(`Excerpt:\n${navData.pageExcerpt.slice(0, 2200)}`);
+        }
+        if (navData?.results?.length > 0) {
+          parts.push(
+            'Results:\n' +
+              navData.results.slice(0, 4).map((r, i) => `[${i + 1}] ${r.title} (${r.url}): ${r.snippet || ''}`).join('\n')
+          );
+        }
+        observations.push(parts.join('\n\n') || `Tool [${toolName}] returned no results for "${arg}".`);
       }
-      const parts = [];
-      if (navData?.pageTitle || navData?.pageUrl) {
-        parts.push(`Page: ${navData.pageTitle || ''} (${navData.pageUrl || ''})`);
-      }
-      if (navData?.pageExcerpt) {
-        parts.push(`Excerpt:\n${navData.pageExcerpt.slice(0, 2200)}`);
-      }
-      if (navData?.results?.length > 0) {
-        parts.push(
-          'Results:\n' +
-            navData.results.slice(0, 4).map((r, i) => `[${i + 1}] ${r.title} (${r.url}): ${r.snippet || ''}`).join('\n')
-        );
-      }
-      return parts.join('\n\n') || `Tool [${toolName}] returned no results for "${arg}".`;
     }
-    return null;
+    return observations.length ? observations.join('\n\n') : null;
   }
 
   async function streamDesktopWebGpu({ chat, assistantMsg, signal, runtime, systemPrompt, logThought, internetEnabled = false }) {
