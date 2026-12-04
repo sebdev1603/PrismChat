@@ -96,8 +96,8 @@
       paramsB: 0.5,
       requiresF16: false,
       minMemoryGB: 2,
-      minStorageMB: 700,
-      downloadMB: 380,
+      minStorageMB: 900,
+      downloadMB: 800,
       dtype: 'q4',
       license: 'Apache-2.0',
       strengths: ['general', 'coding'],
@@ -212,7 +212,7 @@
         tier = 'lite';
       }
     } else if (hasWasm) {
-      if (deviceMemoryGB >= 2 && availableStorageMB >= 700) {
+      if (deviceMemoryGB >= 2 && availableStorageMB >= 900) {
         tier = 'wasm';
       } else {
         tier = 'wasm-lite';
