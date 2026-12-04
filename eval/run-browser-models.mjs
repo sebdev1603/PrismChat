@@ -5,10 +5,12 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
-// Usage: node eval/run-browser-models.mjs <path to Chromium browser>
+// Usage: node eval/run-browser-models.mjs <path to Chromium browser> [profileDir] [port]
 // The fresh temporary profile keeps this measurement independent of user sessions.
 const executable = process.argv[2];
 if (!executable) throw Error('Supply a Chromium browser executable');
+const existingProfile = process.argv[3] || '';
+const port = Number(process.argv[4] || 0);
 const resultPath = new URL('browser-model-results.json', import.meta.url);
 const callback = '/' + randomUUID();
 const monitor = `<script>
@@ -51,8 +53,9 @@ const server = createServer(async (request, response) => {
     response.writeHead(404).end();
   }
 });
-server.listen(0, '127.0.0.1', () => {
-  const profile = mkdtempSync(join(tmpdir(), 'prismbot-models-'));
+server.listen(port, '127.0.0.1', () => {
+  const profile = existingProfile || mkdtempSync(join(tmpdir(), 'prismbot-models-'));
+  console.log('Benchmark server', 'http://127.0.0.1:' + server.address().port);
   console.log('Benchmark profile', profile);
   browser = spawn(executable, ['--headless=new', '--no-first-run', '--user-data-dir=' + profile,
     'http://127.0.0.1:' + server.address().port + '/?run'], { windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
