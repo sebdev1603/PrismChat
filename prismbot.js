@@ -3903,6 +3903,13 @@
     if (reasoningPlan?.promptGuidance) {
       parts.push(reasoningPlan.promptGuidance);
     }
+    parts.push(
+      'Response Style & Quality:\n' +
+        '- Respond directly without filler preambles ("Certainly!", "Great question!", "To determine...").\n' +
+        '- If the user specifies a strict output format (e.g., one word, one integer, JSON only, exact list), output ONLY that format with no extra prose.\n' +
+        '- If the user corrects an earlier point, briefly acknowledge and give the corrected answer directly.\n' +
+        '- Match requested creative tone and constraints without meta-commentary.'
+    );
     return parts.join('\n\n');
   }
 

@@ -2310,5 +2310,43 @@ async function ask(text, history = [], opts = {}) {
   });
   assert.doesNotMatch(abortedCsvMsg.text, /Partial-file analysis/i);
 
+  // 90. Grounded System Prompt Includes Anti-Filler & Strict-Format Quality Guidance
+  let qualitySysPrompt = '';
+  const qualityMsg = { id: 'a-qual-90', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-qual-90', role: 'user', text: 'Write a calm two-sentence autumn scene.', attachments: [] },
+        qualityMsg,
+      ],
+    },
+    assistantMsg: qualityMsg,
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: { prismbotThinkingMode: 'fast', prismbotWebGpuModel: 'auto' },
+      dotMemory: [],
+      webLlmEngine: {
+        chat: {
+          completions: {
+            async create(req) {
+              qualitySysPrompt = req.messages[0].content;
+              return (async function* () {
+                yield { choices: [{ delta: { content: 'Golden leaves drift across the quiet porch. A warm mug rests beside an open book.' } }] };
+              })();
+            },
+          },
+        },
+      },
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.match(qualitySysPrompt, /Response Style & Quality/i);
+  assert.match(qualitySysPrompt, /without filler preambles/i);
+  assert.match(qualitySysPrompt, /strict output format/i);
+
   console.log('All PrismBot 2.0 tests passed!');
 })();
