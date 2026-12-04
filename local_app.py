@@ -52,6 +52,7 @@ LOCAL_BUNDLE_FILES = [
     "pet.js",
     "pet-agent.js",
     "prismbot-memory.js",
+    "prismbot-rag.js",
     "prismbot-context.js",
     "prismbot-router.js",
     "prismbot-reasoning.js",
