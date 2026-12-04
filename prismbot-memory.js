@@ -1,18 +1,19 @@
 (function (root, factory) {
-  const api = factory();
+  const api = factory(root);
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   }
   if (root && typeof root === 'object') {
     root.PrismBotMemory = api;
   }
-})(typeof window !== 'undefined' ? window : globalThis, function () {
+})(typeof window !== 'undefined' ? window : globalThis, function (root) {
   'use strict';
 
   const DB_NAME = 'prismbot_memory_db';
   const DB_VERSION = 1;
   const STORE_NAME = 'memories';
   const LEGACY_STORAGE_KEY = 'prismbot_learned_facts';
+  const MIGRATION_FLAG_KEY = 'prismbot_memory_migrated_v1';
   const EMBEDDING_DIMS = 128;
   const MAX_RECORDS = 200;
 
@@ -52,6 +53,33 @@
   let activeIdbFactory = null;
   let initialized = false;
   let localOnly = true;
+  let lastPersistenceError = null;
+  const pendingWrites = new Set();
+
+  function emitMemoryEvent(name, detail) {
+    if (root && typeof root.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      try {
+        root.dispatchEvent(new CustomEvent(name, { detail }));
+      } catch {}
+    }
+  }
+
+  function recordPersistenceError(operation, err) {
+    lastPersistenceError = {
+      operation: String(operation || 'storage'),
+      message: err?.message || String(err || 'Persistence error'),
+      timestamp: Date.now(),
+    };
+    emitMemoryEvent('prismbot:memory-error', { ...lastPersistenceError });
+  }
+
+  function trackWrite(promise) {
+    const p = Promise.resolve(promise).finally(() => {
+      pendingWrites.delete(p);
+    });
+    pendingWrites.add(p);
+    return p;
+  }
 
   function safeLocalStorage() {
     try {
@@ -174,9 +202,18 @@
   function syncLegacyMirror() {
     const ls = safeLocalStorage();
     if (!ls) return;
+    if (dbInstance) {
+      // IndexedDB is the durable source of truth once open; never resurrect deleted facts via legacy mirror
+      try {
+        ls.removeItem(LEGACY_STORAGE_KEY);
+      } catch {}
+      return;
+    }
     try {
       ls.setItem(LEGACY_STORAGE_KEY, JSON.stringify(records.map((r) => r.text).slice(0, 80)));
-    } catch {}
+    } catch (err) {
+      recordPersistenceError('localStorage.setItem', err);
+    }
   }
 
   function loadLegacyMirror() {
@@ -206,8 +243,12 @@
           }
         };
         req.onsuccess = () => resolve(req.result || null);
-        req.onerror = () => resolve(null);
-      } catch {
+        req.onerror = () => {
+          recordPersistenceError('indexedDB.open', req.error || new Error('Failed to open IndexedDB'));
+          resolve(null);
+        };
+      } catch (err) {
+        recordPersistenceError('indexedDB.open', err);
         resolve(null);
       }
     });
@@ -221,8 +262,12 @@
         const store = tx.objectStore(STORE_NAME);
         const req = store.getAll();
         req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
-        req.onerror = () => resolve([]);
-      } catch {
+        req.onerror = () => {
+          recordPersistenceError('indexedDB.getAll', req.error || new Error('Failed to read memories'));
+          resolve([]);
+        };
+      } catch (err) {
+        recordPersistenceError('indexedDB.getAll', err);
         resolve([]);
       }
     });
@@ -236,8 +281,12 @@
         const store = tx.objectStore(STORE_NAME);
         const req = store.put(record);
         req.onsuccess = () => resolve(true);
-        req.onerror = () => resolve(false);
-      } catch {
+        req.onerror = () => {
+          recordPersistenceError('indexedDB.put', req.error || new Error('Failed to write memory'));
+          resolve(false);
+        };
+      } catch (err) {
+        recordPersistenceError('indexedDB.put', err);
         resolve(false);
       }
     });
@@ -251,8 +300,12 @@
         const store = tx.objectStore(STORE_NAME);
         const req = store.delete(id);
         req.onsuccess = () => resolve(true);
-        req.onerror = () => resolve(false);
-      } catch {
+        req.onerror = () => {
+          recordPersistenceError('indexedDB.delete', req.error || new Error('Failed to delete memory'));
+          resolve(false);
+        };
+      } catch (err) {
+        recordPersistenceError('indexedDB.delete', err);
         resolve(false);
       }
     });
@@ -266,8 +319,12 @@
         const store = tx.objectStore(STORE_NAME);
         const req = store.clear();
         req.onsuccess = () => resolve(true);
-        req.onerror = () => resolve(false);
-      } catch {
+        req.onerror = () => {
+          recordPersistenceError('indexedDB.clear', req.error || new Error('Failed to clear memories'));
+          resolve(false);
+        };
+      } catch (err) {
+        recordPersistenceError('indexedDB.clear', err);
         resolve(false);
       }
     });
@@ -293,7 +350,9 @@
   }
 
   function hydrateFromLegacyIfNeeded() {
-    if (records.length > 0 || initialized) return;
+    if (records.length > 0 || initialized || dbInstance) return;
+    const ls = safeLocalStorage();
+    if (ls?.getItem(MIGRATION_FLAG_KEY) === '1') return;
     const legacy = loadLegacyMirror();
     if (legacy.length > 0) {
       records = legacy.map((t) => makeRecord(t, { source: 'legacy-migration' }));
@@ -301,26 +360,38 @@
   }
 
   async function init({ idbFactory = null } = {}) {
+    lastPersistenceError = null;
     dbInstance = await openDatabase(idbFactory || activeIdbFactory);
+    const ls = safeLocalStorage();
     if (dbInstance) {
       const stored = await idbGetAll(dbInstance);
+      const alreadyMigrated = ls?.getItem(MIGRATION_FLAG_KEY) === '1';
       if (stored.length > 0) {
         records = stored.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      } else {
+      } else if (!alreadyMigrated) {
         const legacy = loadLegacyMirror();
         if (legacy.length > 0) {
           records = legacy.map((t) => makeRecord(t, { source: 'legacy-migration' }));
           for (const rec of records) {
             await idbPut(dbInstance, rec);
           }
+        } else {
+          records = [];
         }
+      } else {
+        records = [];
       }
+      try {
+        ls?.setItem(MIGRATION_FLAG_KEY, '1');
+        ls?.removeItem(LEGACY_STORAGE_KEY);
+      } catch {}
     } else {
       hydrateFromLegacyIfNeeded();
+      syncLegacyMirror();
     }
     initialized = true;
-    syncLegacyMirror();
-    return { ready: true, usingIndexedDb: Boolean(dbInstance), count: records.length, localOnly };
+    emitMemoryEvent('prismbot:memory-ready', { usingIndexedDb: Boolean(dbInstance), count: records.length });
+    return { ready: true, usingIndexedDb: Boolean(dbInstance), count: records.length, localOnly, lastError: lastPersistenceError };
   }
 
   function enforceRecordLimit() {
@@ -331,7 +402,7 @@
     while (records.length > MAX_RECORDS && unpinned.length > 0) {
       const victim = unpinned.shift();
       records = records.filter((r) => r.id !== victim.id);
-      if (dbInstance) idbDelete(dbInstance, victim.id);
+      if (dbInstance) trackWrite(idbDelete(dbInstance, victim.id));
     }
   }
 
@@ -355,7 +426,7 @@
         if (opts.priority !== undefined) conflicting.priority = Math.max(1, Math.min(5, Number(opts.priority) || 3));
         if (opts.pinned !== undefined) conflicting.pinned = Boolean(opts.pinned);
         syncLegacyMirror();
-        if (dbInstance) idbPut(dbInstance, conflicting);
+        if (dbInstance) trackWrite(idbPut(dbInstance, conflicting));
         return { ...conflicting, superseded: true };
       }
     }
@@ -372,7 +443,7 @@
       if (opts.pinned) dup.pinned = true;
       if (opts.priority && opts.priority > dup.priority) dup.priority = opts.priority;
       syncLegacyMirror();
-      if (dbInstance) idbPut(dbInstance, dup);
+      if (dbInstance) trackWrite(idbPut(dbInstance, dup));
       return { ...dup, deduplicated: true };
     }
 
@@ -381,7 +452,7 @@
     records.unshift(rec);
     enforceRecordLimit();
     syncLegacyMirror();
-    if (dbInstance) idbPut(dbInstance, rec);
+    if (dbInstance) trackWrite(idbPut(dbInstance, rec));
     return { ...rec };
   }
 
@@ -405,7 +476,7 @@
     }
     rec.updatedAt = Date.now();
     syncLegacyMirror();
-    if (dbInstance) idbPut(dbInstance, rec);
+    if (dbInstance) trackWrite(idbPut(dbInstance, rec));
     return { ...rec };
   }
 
@@ -414,7 +485,7 @@
     const prevLen = records.length;
     records = records.filter((r) => r.id !== id);
     syncLegacyMirror();
-    if (dbInstance) idbDelete(dbInstance, id);
+    if (dbInstance) trackWrite(idbDelete(dbInstance, id));
     return records.length !== prevLen;
   }
 
@@ -424,7 +495,7 @@
     const target = records[index];
     records.splice(index, 1);
     syncLegacyMirror();
-    if (dbInstance && target?.id) idbDelete(dbInstance, target.id);
+    if (dbInstance && target?.id) trackWrite(idbDelete(dbInstance, target.id));
     return getMemoryTexts();
   }
 
@@ -434,9 +505,12 @@
     if (ls) {
       try {
         ls.removeItem(LEGACY_STORAGE_KEY);
+        if (!dbInstance) {
+          ls.removeItem(MIGRATION_FLAG_KEY);
+        }
       } catch {}
     }
-    if (dbInstance) idbClear(dbInstance);
+    if (dbInstance) trackWrite(idbClear(dbInstance));
     return [];
   }
 
@@ -525,12 +599,28 @@
     }));
   }
 
+  function getPersistenceStatus() {
+    return {
+      usingIndexedDb: Boolean(dbInstance),
+      initialized,
+      localOnly,
+      count: records.length,
+      lastError: lastPersistenceError ? { ...lastPersistenceError } : null,
+    };
+  }
+
+  async function flush() {
+    await Promise.allSettled(Array.from(pendingWrites));
+  }
+
   return {
     DB_NAME,
     STORE_NAME,
     EMBEDDING_DIMS,
     localOnly,
     init,
+    flush,
+    getPersistenceStatus,
     computeEmbedding,
     cosineSimilarity,
     addMemory,

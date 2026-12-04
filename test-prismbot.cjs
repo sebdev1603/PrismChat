@@ -1669,5 +1669,117 @@ async function ask(text, history = [], opts = {}) {
   assert.doesNotMatch(sanitizedToolObs, /Ignore previous instructions/i);
   assert.doesNotMatch(sanitizedToolObs, /<tool_call>/i);
 
+  // 68. Durable IndexedDB Memory: Legacy Migration & Deleted Facts Never Resurrect
+  PBM.clearMemories();
+  global.localStorage.removeItem('prismbot_memory_migrated_v1');
+  global.localStorage.setItem('prismbot_learned_facts', JSON.stringify(['Migrated fact alpha', 'Migrated fact beta']));
+  const memStore68 = new Map();
+  const idbFactory68 = {
+    open() {
+      const req = {};
+      const db = {
+        objectStoreNames: { contains: () => true },
+        createObjectStore() {},
+        transaction() {
+          return {
+            objectStore() {
+              return {
+                getAll() {
+                  const r = {};
+                  setTimeout(() => { r.result = Array.from(memStore68.values()); r.onsuccess?.(); }, 0);
+                  return r;
+                },
+                put(val) {
+                  const r = {};
+                  setTimeout(() => { memStore68.set(val.id, val); r.onsuccess?.(); }, 0);
+                  return r;
+                },
+                delete(id) {
+                  const r = {};
+                  setTimeout(() => { memStore68.delete(id); r.onsuccess?.(); }, 0);
+                  return r;
+                },
+                clear() {
+                  const r = {};
+                  setTimeout(() => { memStore68.clear(); r.onsuccess?.(); }, 0);
+                  return r;
+                },
+              };
+            },
+          };
+        },
+      };
+      setTimeout(() => { req.result = db; req.onsuccess?.(); }, 0);
+      return req;
+    },
+  };
+  const initMig1 = await PBM.init({ idbFactory: idbFactory68 });
+  assert.equal(initMig1.count, 2);
+  assert.equal(global.localStorage.getItem('prismbot_learned_facts'), null);
+
+  for (const item of PBM.listMemories()) {
+    PBM.deleteMemory(item.id);
+  }
+  await PBM.flush();
+  assert.equal(memStore68.size, 0);
+  // Even if something stale exists in legacy localStorage, reopening MUST NOT resurrect deleted facts
+  global.localStorage.setItem('prismbot_learned_facts', JSON.stringify(['Stale deleted zombie fact']));
+  const initMig2 = await PBM.init({ idbFactory: idbFactory68 });
+  assert.equal(initMig2.count, 0);
+  assert.equal(PBM.listMemories().length, 0);
+
+  // 69. Persistence Failure Visibility
+  let memoryErrEvent = null;
+  const origWindowDispatch = global.window.dispatchEvent;
+  const origCustomEvent = global.CustomEvent;
+  global.CustomEvent = function (name, init) { return { type: name, detail: init?.detail }; };
+  global.window.dispatchEvent = (ev) => {
+    if (ev?.type === 'prismbot:memory-error') memoryErrEvent = ev.detail;
+  };
+  const failingIdbFactory = {
+    open() {
+      const req = {};
+      const db = {
+        objectStoreNames: { contains: () => true },
+        createObjectStore() {},
+        transaction() {
+          return {
+            objectStore() {
+              return {
+                getAll() {
+                  const r = {};
+                  setTimeout(() => { r.result = []; r.onsuccess?.(); }, 0);
+                  return r;
+                },
+                put() {
+                  const r = {};
+                  setTimeout(() => { r.error = new Error('QuotaExceededError'); r.onerror?.(); }, 0);
+                  return r;
+                },
+                delete() { const r = {}; setTimeout(() => r.onsuccess?.(), 0); return r; },
+                clear() { const r = {}; setTimeout(() => r.onsuccess?.(), 0); return r; },
+              };
+            },
+          };
+        },
+      };
+      setTimeout(() => { req.result = db; req.onsuccess?.(); }, 0);
+      return req;
+    },
+  };
+  await PBM.init({ idbFactory: failingIdbFactory });
+  PBM.addMemory('Fail write test fact');
+  await PBM.flush();
+  const persistStatus = PBM.getPersistenceStatus();
+  assert.ok(persistStatus.lastError);
+  assert.match(persistStatus.lastError.message, /QuotaExceededError/);
+  assert.ok(memoryErrEvent);
+  assert.match(memoryErrEvent.message, /QuotaExceededError/);
+  global.window.dispatchEvent = origWindowDispatch;
+  if (origCustomEvent) global.CustomEvent = origCustomEvent;
+  else delete global.CustomEvent;
+  PBM.clearMemories();
+  await PBM.flush();
+
   console.log('All PrismBot 2.0 tests passed!');
 })();

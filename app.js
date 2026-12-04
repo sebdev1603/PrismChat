@@ -845,6 +845,14 @@
     window.addEventListener('prismbot:webgpu-progress', (ev) => {
       updatePrismbotWebGpuStatusUI(ev.detail);
     });
+    window.addEventListener('prismbot:memory-ready', () => {
+      if (els.prismbotMemoryList) renderPrismbotMemoryList();
+    });
+    window.addEventListener('prismbot:memory-error', (ev) => {
+      const detail = ev.detail || {};
+      showToast(`Memory save failed (${detail.operation || 'storage'}): ${detail.message || 'storage unavailable'}`);
+      if (els.prismbotMemoryList) renderPrismbotMemoryList();
+    });
 
     // Prism Dot drawer & actions
     els.dotToggleBtn.addEventListener('click', () => setDotDrawerOpen(!state.dot.open));
@@ -3646,7 +3654,16 @@
     if (!els.prismbotMemoryList) return;
     const filter = els.prismbotMemorySearch?.value?.trim() || '';
     const memories = window.PrismBot?.getMemories?.({ filter }) || [];
+    const persistStatus = window.PrismBotMemory?.getPersistenceStatus?.();
     els.prismbotMemoryList.innerHTML = '';
+    if (persistStatus?.lastError) {
+      const errBanner = document.createElement('div');
+      errBanner.className = 'form-hint';
+      errBanner.style.color = '#ef4444';
+      errBanner.style.marginBottom = '6px';
+      errBanner.textContent = `Storage error (${persistStatus.lastError.operation}): ${persistStatus.lastError.message}`;
+      els.prismbotMemoryList.appendChild(errBanner);
+    }
     if (memories.length === 0) {
       const empty = document.createElement('small');
       empty.className = 'form-hint';
