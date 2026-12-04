@@ -217,10 +217,11 @@ flowchart TD
 ## 9. Verified Progress Log
 
 - **Adaptive Inference Engine (`prismbot-inference.js`)**: Implemented `MODEL_CATALOG` (0.36B–4B quantized WebGPU & WASM ONNX models), `detectDeviceCapabilities()` (no arbitrary mobile/viewport exclusions), `buildFallbackChain()`, `selectBestModel()`, lazy WebLLM/Transformers.js loaders, cache helpers, and `runAdaptiveInference()` with graceful fallback recovery. Wired into `prismbot.js`, `index.html`, `app.js` (default `'auto'`), `server.py`, and `local_app.py`.
+- **Context-Aware Task Router (`prismbot-router.js`)**: Implemented 7-intent classification (`casual`, `factual`, `reasoning`, `mathematics`, `coding`, `creative`, `document_analysis`), complexity estimation (`trivial`–`high`), multi-turn anaphoric/elliptical context inheritance, and strategy/tool routing (`skipModel` when deterministic tools satisfy the query, `needsWebSearch` gating to avoid wasted searches on casual/math queries, and task-specific model tier/temperature selection). Wired into `prismbot.js`, `index.html`, `server.py`, and `local_app.py`.
 - **Syntax & Unit Tests**:
-  - `node --check prismbot-inference.js`, `node --check prismbot.js`, `node --check app.js`: passed.
-  - `node test-prismbot.cjs`: passed (`All PrismBot 2.0 tests passed!`), including capability detection, dynamic model selection, failure recovery, abort handling, and `isDesktopWebGpuEligible()` tests.
+  - `node --check prismbot-router.js`, `node --check prismbot-inference.js`, `node --check prismbot.js`, `node --check app.js`: passed.
+  - `node test-prismbot.cjs`: passed (`All PrismBot 2.0 tests passed!`), including capability detection, dynamic model selection, failure recovery, abort handling, `isDesktopWebGpuEligible()`, 7-intent classification, context-inherited follow-ups, and model/search skip gating.
   - `node test-pet.cjs`: passed (`Pet identity, variety and lazy animation checks passed.`).
 - **Benchmark Comparison (`node eval/prismbot-benchmark.cjs --compare eval/baseline-results.json`)**:
   - Baseline (`eval/baseline-results.json`): `31/50 (62%)`, avg compute `0.53 ms`, unshimmed streaming `1911.8 ms`, hollow filler `13`.
-  - Current: `25/50 (50%)`, avg compute `0.31 ms` (`-0.22 ms`), peak heap `7.3 MB`, unshimmed streaming `5.7 ms` for 273 chars (`12066 tok/s`), hollow filler `0`. Open-ended knowledge/coding categories drop when no live neural model is loaded because scripted template fallbacks were intentionally removed.
+  - Current: `25/50 (50%)`, avg compute `0.34 ms` (`-0.19 ms`), peak heap `7.73 MB`, unshimmed streaming `5.7 ms` for 273 chars (`11989.5 tok/s`), hollow filler `0`. Open-ended knowledge/coding categories drop when no live neural model is loaded because scripted template fallbacks were intentionally removed.
