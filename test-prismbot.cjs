@@ -20,6 +20,7 @@ global.fetch = async () => ({
 });
 
 require('./prismbot-memory.js');
+require('./prismbot-context.js');
 require('./prismbot-router.js');
 require('./prismbot-reasoning.js');
 require('./prismbot-tools.js');
@@ -1012,6 +1013,91 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(initInfo.count, 1);
   assert.equal(idbStore.size, 1);
   PBM.clearMemories();
+
+  // 42. Multi-Turn Contextual Reference Resolution
+  const PBC = require('./prismbot-context.js');
+  const refSpaceX = PBC.resolveContextualReferences('Who is its CEO?', [
+    { role: 'user', text: 'Tell me about SpaceX' },
+  ]);
+  assert.ok(refSpaceX.referencedEntities.includes('SpaceX'));
+  assert.match(refSpaceX.resolvedText, /SpaceX/);
+
+  const refMath = PBC.resolveContextualReferences('now multiply that by 3', [
+    { role: 'user', text: 'calculate 15 + 27' },
+    { role: 'assistant', text: '42' },
+  ]);
+  assert.ok(refMath.referencedEntities.includes('42'));
+
+  const refCode = PBC.resolveContextualReferences('fix the bug in the code above', [
+    { role: 'assistant', text: '```js\nfunction sum(a, b) { return a - b; }\n```' },
+  ]);
+  assert.ok(refCode.referencedEntities.includes('the code snippet above'));
+
+  // 43. Incremental Dynamic Summarisation (No Full Reprocessing)
+  const incChat = { messages: [] };
+  for (let i = 0; i < 16; i++) {
+    incChat.messages.push({
+      id: `m-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      text: `Turn ${i}: discussing topic ${i}`,
+    });
+  }
+  const sum1 = PBC.updateIncrementalSummary(incChat, { keepRecent: 6 });
+  assert.equal(sum1.processedDelta, 10);
+  assert.equal(incChat.prismbotContextState.summarizedUpTo, 10);
+
+  incChat.messages.push({ id: 'm-16', role: 'user', text: 'Turn 16 question' });
+  incChat.messages.push({ id: 'm-17', role: 'assistant', text: 'Turn 17 answer' });
+  const sum2 = PBC.updateIncrementalSummary(incChat, { keepRecent: 6 });
+  assert.equal(sum2.processedDelta, 2);
+  assert.equal(incChat.prismbotContextState.summarizedUpTo, 12);
+
+  // 44. Instruction Retention & Superseding
+  const instChat = {
+    messages: [
+      { role: 'user', text: 'From now on, reply in concise bullet points' },
+      ...Array.from({ length: 12 }, (_, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', text: `Msg ${i}` })),
+    ],
+  };
+  const ctxRetained = PBC.assembleConversationContext(instChat, 'Explain HTTP');
+  assert.ok(ctxRetained.activeInstructions.some((s) => /bullet points/i.test(s)));
+
+  instChat.messages.push({ role: 'user', text: 'Actually, stop using bullet points and write prose' });
+  const ctxSuperseded = PBC.assembleConversationContext(instChat, 'Explain TCP');
+  assert.equal(ctxSuperseded.activeInstructions.some((s) => /bullet points/i.test(s)), false);
+  assert.ok(ctxSuperseded.activeInstructions.some((s) => /write prose/i.test(s)));
+
+  // 45. Correction Handling & Intent-Shift Detection
+  const corrChat = {
+    messages: [
+      { role: 'user', text: 'Write a helper in JavaScript' },
+      { role: 'assistant', text: 'Here is JS code.' },
+      { role: 'user', text: 'No, I meant TypeScript, not JavaScript' },
+    ],
+  };
+  const corrCtx = PBC.assembleConversationContext(corrChat, 'No, I meant TypeScript, not JavaScript', {
+    route: { intent: 'coding' },
+  });
+  assert.equal(corrCtx.latestCorrection.isCorrection, true);
+  assert.equal(corrCtx.latestCorrection.correctedTo, 'TypeScript');
+
+  const shiftCtx = PBC.assembleConversationContext(corrChat, 'By the way, write a haiku about rain', {
+    route: { intent: 'creative' },
+  });
+  assert.equal(shiftCtx.intentShifted, true);
+  assert.equal(shiftCtx.referencedEntities.length, 0);
+
+  // 46. Relevant Earlier Message Retrieval
+  const retChat = {
+    messages: [
+      { role: 'user', text: 'Project Orion uses PostgreSQL 16 for analytics' },
+      { role: 'assistant', text: 'Noted.' },
+      ...Array.from({ length: 14 }, (_, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', text: `Unrelated chatter ${i}` })),
+      { role: 'user', text: 'Which database does Project Orion use?' },
+    ],
+  };
+  const retCtx = PBC.assembleConversationContext(retChat, 'Which database does Project Orion use?', { keepRecent: 6 });
+  assert.ok(retCtx.retrievedMessages.some((m) => /PostgreSQL 16/i.test(m.text)));
 
   console.log('All PrismBot 2.0 tests passed!');
 })();
