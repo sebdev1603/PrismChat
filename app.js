@@ -456,6 +456,9 @@
     prismbotServerStatus: $('prismbot-server-status'),
     prismbotMemoryList: $('prismbot-memory-list'),
     prismbotMemoryClearBtn: $('prismbot-memory-clear-btn'),
+    prismbotMemorySearch: $('prismbot-memory-search'),
+    prismbotMemoryAddInput: $('prismbot-memory-add-input'),
+    prismbotMemoryAddBtn: $('prismbot-memory-add-btn'),
     prismbotWebGpuGroup: $('prismbot-webgpu-group'),
     prismbotWebGpuCheckbox: $('prismbot-webgpu-checkbox'),
     prismbotWebGpuModel: $('prismbot-webgpu-model'),
@@ -811,6 +814,20 @@
     if (els.prismbotMemoryClearBtn) {
       els.prismbotMemoryClearBtn.addEventListener('click', () => {
         window.PrismBot?.clearLearnedFacts?.();
+        renderPrismbotMemoryList();
+      });
+    }
+    if (els.prismbotMemorySearch) {
+      els.prismbotMemorySearch.addEventListener('input', () => {
+        renderPrismbotMemoryList();
+      });
+    }
+    if (els.prismbotMemoryAddBtn) {
+      els.prismbotMemoryAddBtn.addEventListener('click', () => {
+        const val = els.prismbotMemoryAddInput?.value?.trim();
+        if (!val) return;
+        window.PrismBot?.addMemory?.(val, { priority: 4 });
+        if (els.prismbotMemoryAddInput) els.prismbotMemoryAddInput.value = '';
         renderPrismbotMemoryList();
       });
     }
@@ -3617,31 +3634,88 @@
 
   function renderPrismbotMemoryList() {
     if (!els.prismbotMemoryList) return;
-    const facts = window.PrismBot?.getLearnedFacts?.() || [];
+    const filter = els.prismbotMemorySearch?.value?.trim() || '';
+    const memories = window.PrismBot?.getMemories?.({ filter }) || [];
     els.prismbotMemoryList.innerHTML = '';
-    if (facts.length === 0) {
+    if (memories.length === 0) {
       const empty = document.createElement('small');
       empty.className = 'form-hint';
-      empty.textContent = 'No learned facts yet. Say "remember that ..." in PrismBot chat.';
+      empty.textContent = filter
+        ? 'No memories match your filter.'
+        : 'No learned facts yet. Say "remember that ..." in PrismBot chat or add one above.';
       els.prismbotMemoryList.appendChild(empty);
       return;
     }
-    facts.forEach((fact, idx) => {
+    memories.forEach((mem, idx) => {
       const row = document.createElement('div');
       row.className = 'prismbot-memory-item';
       const txt = document.createElement('span');
-      txt.textContent = fact;
+      txt.textContent = mem.text;
+      txt.style.flex = '1';
+
+      const actions = document.createElement('div');
+      actions.style.display = 'flex';
+      actions.style.gap = '4px';
+      actions.style.alignItems = 'center';
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'prismbot-memory-del';
+      pinBtn.title = mem.pinned ? 'Unpin memory' : 'Pin high-priority memory';
+      pinBtn.textContent = mem.pinned ? '★' : '☆';
+      pinBtn.addEventListener('click', () => {
+        window.PrismBot?.updateMemory?.(mem.id, { pinned: !mem.pinned, priority: !mem.pinned ? 5 : 3 });
+        renderPrismbotMemoryList();
+      });
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'prismbot-memory-del';
+      editBtn.title = 'Edit memory';
+      editBtn.textContent = '✎';
+      editBtn.addEventListener('click', () => {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = mem.text;
+        input.style.flex = '1';
+        input.style.padding = '3px 6px';
+        input.style.fontSize = '12px';
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'btn-secondary';
+        saveBtn.textContent = 'Save';
+        saveBtn.style.padding = '2px 8px';
+        saveBtn.style.fontSize = '11px';
+        saveBtn.addEventListener('click', () => {
+          const updated = input.value.trim();
+          if (updated) window.PrismBot?.updateMemory?.(mem.id, { text: updated });
+          renderPrismbotMemoryList();
+        });
+        row.innerHTML = '';
+        row.appendChild(input);
+        row.appendChild(saveBtn);
+        input.focus();
+      });
+
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'prismbot-memory-del';
       delBtn.title = 'Remove fact';
       delBtn.textContent = '✕';
       delBtn.addEventListener('click', () => {
-        window.PrismBot?.deleteLearnedFact?.(idx);
+        if (window.PrismBot?.deleteMemory && mem.id) {
+          window.PrismBot.deleteMemory(mem.id);
+        } else {
+          window.PrismBot?.deleteLearnedFact?.(idx);
+        }
         renderPrismbotMemoryList();
       });
+
+      actions.appendChild(pinBtn);
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
       row.appendChild(txt);
-      row.appendChild(delBtn);
+      row.appendChild(actions);
       els.prismbotMemoryList.appendChild(row);
     });
   }
