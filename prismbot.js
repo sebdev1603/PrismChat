@@ -3520,18 +3520,23 @@
       }
       parts.push('Live Web Context:\n' + webParts.join('\n\n'));
     }
-    const toolLines = [
-      '<tool name="calc">expression</tool>',
-      '<tool name="solve">equation</tool>',
-      '<tool name="convert">10 km to miles</tool>',
-      '<tool name="save_memory">fact</tool>',
-    ];
-    if (internetEnabled) {
-      toolLines.unshift('<tool name="web_search">query</tool>', '<tool name="open_url">https://...</tool>');
+    const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
+    if (toolsApi && typeof toolsApi.buildToolPromptSpec === 'function') {
+      parts.push(toolsApi.buildToolPromptSpec(internetEnabled));
+    } else {
+      const toolLines = [
+        '<tool name="calc">expression</tool>',
+        '<tool name="solve">equation</tool>',
+        '<tool name="convert">10 km to miles</tool>',
+        '<tool name="save_memory">fact</tool>',
+      ];
+      if (internetEnabled) {
+        toolLines.unshift('<tool name="web_search">query</tool>', '<tool name="open_url">https://...</tool>');
+      }
+      parts.push(
+        `Optional Tool Calling: Only if you need extra data you don't have yet, output tool tag(s) by themselves: ${toolLines.join(' or ')}. Otherwise answer directly.`
+      );
     }
-    parts.push(
-      `Optional Tool Calling: Only if you need extra data you don't have yet, output tool tag(s) by themselves: ${toolLines.join(' or ')}. Otherwise answer directly.`
-    );
     if (reasoningPlan?.promptGuidance) {
       parts.push(reasoningPlan.promptGuidance);
     }
@@ -3551,7 +3556,101 @@
     return out;
   }
 
-  async function executeModelToolCall(rawOutput, internetEnabled, assistantMsg, signal, logThought) {
+  async function executeModelToolCall(rawOutput, internetEnabled, assistantMsg, signal, logThought, workflowState = null, chat = null) {
+    const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
+    if (toolsApi) {
+      const calls = toolsApi.parseToolCalls(rawOutput);
+      if (!calls.length) return null;
+
+      const latestCsvText = (() => {
+        const msgs = chat?.messages || [];
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          const atts = msgs[i]?.attachments || [];
+          for (const att of atts) {
+            if (att?.text && (att.type === 'text/csv' || /\.csv$/i.test(att.name || '') || att.text.includes(','))) {
+              return att.text;
+            }
+          }
+        }
+        return '';
+      })();
+
+      const handlers = {
+        calc: ({ expression }) => {
+          const val = evaluateMathExpression(expression);
+          return val !== null
+            ? { ok: true, result: val, summary: `calc("${expression}") = ${val}` }
+            : { ok: false, error: `Could not evaluate "${expression}".` };
+        },
+        solve: ({ equation }) => {
+          const res = solveEquation(equation);
+          return res
+            ? { ok: true, result: res.solution, summary: `${res.solution} (${res.steps})` }
+            : { ok: false, error: `Could not solve "${equation}".` };
+        },
+        convert: ({ value, from, to, query }) => {
+          let res = null;
+          if (value !== undefined && from && to) {
+            res = convertSingleUnit(value, from, to);
+          } else if (query) {
+            const cm = query.match(/(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z/]+)\s+(?:to|in|into|as)\s+°?\s*([a-zA-Z/]+)/i);
+            if (cm) res = convertSingleUnit(Number(cm[1]), cm[2], cm[3]);
+          }
+          return res
+            ? { ok: true, result: res, summary: res }
+            : { ok: false, error: `Unsupported conversion "${query || `${value} ${from} to ${to}`}".` };
+        },
+        data_analyze: (args) => {
+          const csvSource = args.data || latestCsvText;
+          return toolsApi.analyzeCsvData(csvSource, args);
+        },
+        save_memory: ({ fact }) => {
+          saveLearnedFact(fact);
+          return { ok: true, result: fact, summary: `Saved "${fact}".` };
+        },
+        web_search: async ({ query }) => {
+          const navData = await runWebNavigation(`search for ${query}`, signal);
+          if (navData?.sources?.length > 0) {
+            assistantMsg.sources = mergeSources(assistantMsg.sources, navData.sources);
+          }
+          const parts = [];
+          if (navData?.results?.length > 0) {
+            parts.push(
+              'Results:\n' +
+                navData.results.slice(0, 4).map((r, i) => `[${i + 1}] ${r.title} (${r.url}): ${r.snippet || ''}`).join('\n')
+            );
+          }
+          return parts.length
+            ? { ok: true, result: parts.join('\n\n'), summary: parts.join('\n\n') }
+            : { ok: false, error: `No search results for "${query}".` };
+        },
+        open_url: async ({ url }) => {
+          const navData = await runWebNavigation(`open ${url}`, signal);
+          if (navData?.sources?.length > 0) {
+            assistantMsg.sources = mergeSources(assistantMsg.sources, navData.sources);
+          }
+          const parts = [];
+          const visited = navData?.visitedUrl || navData?.pageUrl || '';
+          if (navData?.pageTitle || visited) parts.push(`Page: ${navData.pageTitle || ''} (${visited})`);
+          if (navData?.pageExcerpt) parts.push(`Excerpt:\n${navData.pageExcerpt.slice(0, 2200)}`);
+          return parts.length
+            ? { ok: true, result: parts.join('\n\n'), summary: parts.join('\n\n') }
+            : { ok: false, error: `No content loaded from "${url}".` };
+        },
+      };
+
+      const wf = await toolsApi.executeToolWorkflow(calls, {
+        handlers,
+        internetEnabled,
+        signal,
+        maxCallsPerTurn: 3,
+        maxTotalCalls: 6,
+        workflowState,
+        logThought,
+      });
+      return wf.observationText || null;
+    }
+
     const regex = /<tool\s+name=["'](web_search|open_url|calc|solve|convert|save_memory)["']\s*>([\s\S]*?)<\/tool>/gi;
     const matches = [...String(rawOutput || '').matchAll(regex)];
     if (!matches.length) return null;
@@ -3703,8 +3802,10 @@
         assistantMsg.prismbotModel = targetModel;
 
         const reasoningApi = typeof window !== 'undefined' ? window.PrismBotReasoning : null;
+        const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
         const maxTurns = Math.max(injectedEngine ? 2 : 1, reasoningPlan?.budget?.maxTurns || 3);
         const maxTokens = reasoningPlan?.budget?.maxTokens || 1024;
+        const workflowState = { totalCalls: 0, resultsById: {}, lastResult: null };
         let verificationUsed = false;
 
         for (let turn = 0; turn < maxTurns; turn++) {
@@ -3747,13 +3848,17 @@
           runtime.markThinkingDone(assistantMsg);
           if (signal.aborted) return true;
 
-          const obs = turn < maxTurns - 1 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought) : null;
+          const obs = turn < maxTurns - 1 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought, workflowState, chat) : null;
           if (obs) {
             assistantMsg.text = '';
             runtime.updateStreamingMessageDOM(assistantMsg);
             turnMessages.push({ role: 'assistant', content: turnText });
             turnMessages.push({ role: 'user', content: `Tool observation:\n${obs}\n\nNow write your final answer.` });
             continue;
+          }
+
+          if (toolsApi?.detectFabricatedToolOutput(turnText)) {
+            logThought('   Blocked fabricated <tool_result> output in model response.');
           }
 
           const sanitized = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
@@ -3985,6 +4090,22 @@
       typeof window !== 'undefined' && window.PrismBotReasoning
         ? window.PrismBotReasoning.sanitizePublicAnswer(t)
         : String(t || ''),
+    TOOL_SCHEMAS:
+      typeof window !== 'undefined' && window.PrismBotTools
+        ? window.PrismBotTools.TOOL_SCHEMAS
+        : {},
+    parseToolCalls: (t) =>
+      typeof window !== 'undefined' && window.PrismBotTools
+        ? window.PrismBotTools.parseToolCalls(t)
+        : [],
+    validateToolCall: (c, o) =>
+      typeof window !== 'undefined' && window.PrismBotTools
+        ? window.PrismBotTools.validateToolCall(c, o)
+        : { valid: false, normalizedArgs: {}, errors: ['Tools module not loaded'] },
+    executeToolWorkflow: (c, o) =>
+      typeof window !== 'undefined' && window.PrismBotTools
+        ? window.PrismBotTools.executeToolWorkflow(c, o)
+        : Promise.resolve({ results: [], observationText: '', aborted: false, limitReached: false }),
     loadDatasetPack,
     getDatasetPackCount,
     createThinkTagParser,
