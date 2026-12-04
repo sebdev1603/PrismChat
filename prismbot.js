@@ -3340,6 +3340,10 @@
     };
 
     const emitImmediateText = (replyText) => {
+      if (signal?.aborted) {
+        runtime.markThinkingDone(assistantMsg);
+        return;
+      }
       assistantMsg.prismbotBrain = 'builtin';
       assistantMsg.prismbotModel = 'PrismBot 2.0 (Tools)';
       runtime.markThinkingDone(assistantMsg);
@@ -3425,6 +3429,10 @@
       allowServerParse: Boolean(runtime.settings?.prismbotAllowServerParse === true),
       maxCsvRows: runtime.settings?.prismbotMaxCsvRows,
     });
+    if (signal?.aborted) {
+      runtime.markThinkingDone(assistantMsg);
+      return;
+    }
     if (attachmentReports.length > 0) {
       logThought(`• Analyzed ${attachmentReports.length} attached file(s) locally.`);
     }
@@ -3465,6 +3473,10 @@
     if (internetEnabled && (navIntent.explicitNav || route.needsWebSearch)) {
       logThought(navIntent.url ? `3. Navigating to ${navIntent.url}...` : '3. Searching the live web with conversation context...');
       webData = await runWebNavigation(userText, signal, history);
+      if (signal?.aborted) {
+        runtime.markThinkingDone(assistantMsg);
+        return;
+      }
       if (webData?.sources?.length > 0) {
         assistantMsg.sources = webData.sources;
         logThought(`   Loaded ${webData.sources.length} web source(s)${webData.pageLinks?.length ? ` and ${webData.pageLinks.length} navigable link(s)` : ''}.`);

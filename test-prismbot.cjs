@@ -2496,5 +2496,69 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(oomUnloadCount, 1);
   assert.equal(PBI.getStatus().loaded, false);
 
+  // 96. Chat Deletion Cleans Up Private RAG Index (app.js wiring + RAG isolation)
+  PBRAG.clearIndex();
+  PBRAG.indexDocument({
+    id: 'del_doc',
+    chatId: 'chat_to_delete',
+    title: 'SensitiveChatDoc',
+    text: 'Private token ALPHA-9988 belongs only to chat_to_delete.',
+    sourceType: 'user_document',
+  });
+  assert.equal(PBRAG.listIndexedSources({ chatId: 'chat_to_delete' }).length, 1);
+  PBRAG.clearChatDocuments('chat_to_delete');
+  assert.equal(PBRAG.listIndexedSources({ chatId: 'chat_to_delete' }).length, 0);
+  const fs96 = require('node:fs');
+  const path96 = require('node:path');
+  const appJsSrc = fs96.readFileSync(path96.join(__dirname, 'app.js'), 'utf8');
+  assert.match(appJsSrc, /function\s+deleteChat\s*\(\s*chatId\s*\)[\s\S]*?clearChatDocuments\s*\(\s*chatId\s*\)/);
+
+  // 97. Cancellation During Async Web Navigation Does Not Continue to RAG / Model / Output
+  const abortCtrl97 = new AbortController();
+  const origFetch97 = global.fetch;
+  global.fetch = async () => {
+    abortCtrl97.abort();
+    return { ok: false, status: 499, json: async () => ({}) };
+  };
+  let engineCalled97 = false;
+  const msg97 = { id: 'a97', role: 'assistant', text: '', thought: '', thinkingDone: false };
+  const chat97 = {
+    id: 'chat_97',
+    messages: [
+      { id: 'u97', role: 'user', text: 'search the web for latest browser WebGPU news' },
+      msg97,
+    ],
+  };
+  try {
+    await PB.runChatStream({
+      chat: chat97,
+      assistantMsg: msg97,
+      signal: abortCtrl97.signal,
+      runtime: {
+        useSearchGrounding: true,
+        showThinking: true,
+        settings: {},
+        webLlmEngine: {
+          chat: {
+            completions: {
+              create: async () => {
+                engineCalled97 = true;
+                return (async function* () {})();
+              },
+            },
+          },
+        },
+        appendThoughtChunk(m, t) { m.thought += t; },
+        markThinkingDone(m) { m.thinkingDone = true; },
+        updateStreamingMessageDOM() {},
+      },
+    });
+  } finally {
+    global.fetch = origFetch97;
+  }
+  assert.equal(engineCalled97, false);
+  assert.equal(msg97.text, '');
+  assert.equal(msg97.thinkingDone, true);
+
   console.log('All PrismBot 2.0 tests passed!');
 })();

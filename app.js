@@ -2051,6 +2051,9 @@
 
   function deleteChat(chatId) {
     state.chats = state.chats.filter((c) => c.id !== chatId);
+    if (window.PrismBotRAG?.clearChatDocuments) {
+      window.PrismBotRAG.clearChatDocuments(chatId);
+    }
     if (state.activeChatId === chatId) {
       state.activeChatId = null;
     }
