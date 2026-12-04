@@ -3187,6 +3187,21 @@
     // 3. Prioritize Genuine Language Model Inference (unless deterministic tool already satisfied the request)
     if (!navBlockedNotice && (!route.skipModel || Boolean(runtime.webLlmEngine))) {
       const taskTier = route.taskTier || detectTaskTier(userText, attachmentReports);
+      const reasoningApi = typeof window !== 'undefined' ? window.PrismBotReasoning : null;
+      const reasoningPlan = reasoningApi
+        ? reasoningApi.planReasoning({
+            userText,
+            route,
+            mode: runtime.settings?.prismbotThinkingMode || 'balanced',
+          })
+        : null;
+      if (reasoningPlan) {
+        assistantMsg.prismbotReasoning = reasoningPlan;
+        logThought(
+          `• Reasoning: mode=${reasoningPlan.budget.mode} (effective=${reasoningPlan.budget.effectiveMode}, maxTurns=${reasoningPlan.budget.maxTurns}, verify=${reasoningPlan.budget.verify})`
+        );
+      }
+
       const groundedSystemPrompt = buildGroundedSystemPrompt(
         runtime,
         prefs,
@@ -3197,7 +3212,8 @@
         chat.prismbotSummary || '',
         internetEnabled,
         sessionFacts,
-        datasetExemplars
+        datasetExemplars,
+        reasoningPlan
       );
 
       if (runtime.webLlmEngine || (runtime.settings && runtime.settings.prismbotWebGpu === true && isDesktopWebGpuEligible())) {
@@ -3211,6 +3227,10 @@
           internetEnabled,
           taskTier,
           route,
+          reasoningPlan,
+          localTools,
+          webData,
+          attachmentReports,
         });
         if (webGpuOk) {
           runtime.markThinkingDone(assistantMsg);
@@ -3448,7 +3468,8 @@
     rollingSummary = '',
     internetEnabled = false,
     sessionFacts = [],
-    datasetExemplars = []
+    datasetExemplars = [],
+    reasoningPlan = null
   ) {
     const parts = [
       'You are PrismBot 2.0, an independent, accurate, and helpful AI assistant built into PrismChat (separate from Gemini). Ground your answers in the provided tool results, file analyses, and web sources.',
@@ -3511,6 +3532,9 @@
     parts.push(
       `Optional Tool Calling: Only if you need extra data you don't have yet, output tool tag(s) by themselves: ${toolLines.join(' or ')}. Otherwise answer directly.`
     );
+    if (reasoningPlan?.promptGuidance) {
+      parts.push(reasoningPlan.promptGuidance);
+    }
     return parts.join('\n\n');
   }
 
@@ -3582,7 +3606,21 @@
     return observations.length ? observations.join('\n\n') : null;
   }
 
-  async function streamDesktopWebGpu({ chat, assistantMsg, signal, runtime, systemPrompt, logThought, internetEnabled = false, taskTier = 'fast', route = null }) {
+  async function streamDesktopWebGpu({
+    chat,
+    assistantMsg,
+    signal,
+    runtime,
+    systemPrompt,
+    logThought,
+    internetEnabled = false,
+    taskTier = 'fast',
+    route = null,
+    reasoningPlan = null,
+    localTools = [],
+    webData = null,
+    attachmentReports = [],
+  }) {
     const injectedEngine = runtime.webLlmEngine || null;
     if (!injectedEngine && !isDesktopWebGpuEligible()) return false;
     const preferredModel = runtime.settings?.prismbotWebGpuModel || 'auto';
@@ -3664,11 +3702,17 @@
         assistantMsg.prismbotBrain = 'webgpu';
         assistantMsg.prismbotModel = targetModel;
 
-        for (let turn = 0; turn < 3; turn++) {
+        const reasoningApi = typeof window !== 'undefined' ? window.PrismBotReasoning : null;
+        const maxTurns = Math.max(injectedEngine ? 2 : 1, reasoningPlan?.budget?.maxTurns || 3);
+        const maxTokens = reasoningPlan?.budget?.maxTokens || 1024;
+        let verificationUsed = false;
+
+        for (let turn = 0; turn < maxTurns; turn++) {
           let turnText = '';
           const chunks = await activeEngine.chat.completions.create({
             messages: turnMessages,
             temperature: runtime.settings?.temperature ?? route?.suggestedTemperature ?? 0.6,
+            max_tokens: maxTokens,
             stream: true,
           });
 
@@ -3688,7 +3732,7 @@
               turnText += textChunk;
               if (!turnText.trimStart().startsWith('<tool')) {
                 if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
-                assistantMsg.text = turnText;
+                assistantMsg.text = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
                 runtime.updateStreamingMessageDOM(assistantMsg);
               }
             }
@@ -3703,7 +3747,7 @@
           runtime.markThinkingDone(assistantMsg);
           if (signal.aborted) return true;
 
-          const obs = turn < 2 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought) : null;
+          const obs = turn < maxTurns - 1 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought) : null;
           if (obs) {
             assistantMsg.text = '';
             runtime.updateStreamingMessageDOM(assistantMsg);
@@ -3711,7 +3755,38 @@
             turnMessages.push({ role: 'user', content: `Tool observation:\n${obs}\n\nNow write your final answer.` });
             continue;
           }
-          assistantMsg.text = turnText;
+
+          const sanitized = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
+
+          if (
+            reasoningApi &&
+            reasoningPlan?.budget?.verify &&
+            !verificationUsed &&
+            reasoningPlan.budget.maxVerificationPasses > 0 &&
+            turn < maxTurns - 1
+          ) {
+            const verification = reasoningApi.verifyAnswer({
+              userText: lastUserText,
+              answer: sanitized,
+              route,
+              localTools,
+              webData,
+              attachmentReports,
+              budget: reasoningPlan.budget,
+              decomposition: reasoningPlan.decomposition,
+            });
+            if (verification.needsRevision) {
+              verificationUsed = true;
+              logThought(`   Verifier flagged ${verification.issues.map((i) => i.code).join(', ')} — running 1 targeted revision...`);
+              assistantMsg.text = '';
+              runtime.updateStreamingMessageDOM(assistantMsg);
+              turnMessages.push({ role: 'assistant', content: sanitized || turnText });
+              turnMessages.push({ role: 'user', content: verification.revisionPrompt });
+              continue;
+            }
+          }
+
+          assistantMsg.text = sanitized;
           runtime.updateStreamingMessageDOM(assistantMsg);
           break;
         }
@@ -3898,6 +3973,18 @@
       typeof window !== 'undefined' && window.PrismBotRouter
         ? window.PrismBotRouter.routeTask(opts)
         : null,
+    planReasoning: (opts) =>
+      typeof window !== 'undefined' && window.PrismBotReasoning
+        ? window.PrismBotReasoning.planReasoning(opts)
+        : null,
+    verifyAnswer: (opts) =>
+      typeof window !== 'undefined' && window.PrismBotReasoning
+        ? window.PrismBotReasoning.verifyAnswer(opts)
+        : null,
+    sanitizePublicAnswer: (t) =>
+      typeof window !== 'undefined' && window.PrismBotReasoning
+        ? window.PrismBotReasoning.sanitizePublicAnswer(t)
+        : String(t || ''),
     loadDatasetPack,
     getDatasetPackCount,
     createThinkTagParser,
