@@ -20,6 +20,7 @@ global.fetch = async () => ({
 });
 
 require('./prismbot-memory.js');
+require('./prismbot-rag.js');
 require('./prismbot-context.js');
 require('./prismbot-router.js');
 require('./prismbot-reasoning.js');
@@ -1098,6 +1099,98 @@ async function ask(text, history = [], opts = {}) {
   };
   const retCtx = PBC.assembleConversationContext(retChat, 'Which database does Project Orion use?', { keepRecent: 6 });
   assert.ok(retCtx.retrievedMessages.some((m) => /PostgreSQL 16/i.test(m.text)));
+
+  // 47. Hybrid Semantic + BM25 Keyword Retrieval (RRF)
+  const PBRAG = require('./prismbot-rag.js');
+  PBRAG.clearIndex();
+  PBRAG.indexDocument({
+    id: 'doc-db',
+    title: 'Orion Architecture',
+    text: 'Project Orion runs on PostgreSQL 16 with read replicas and automated daily snapshots.',
+  });
+  PBRAG.indexDocument({
+    id: 'doc-lang',
+    title: 'Frontend Stack',
+    text: 'Our web applications are built with TypeScript and strict compiler checks.',
+  });
+
+  const kwRes = PBRAG.retrieve('PostgreSQL 16');
+  assert.equal(kwRes.chunks.length, 1);
+  assert.equal(kwRes.sources[0].title, 'Orion Architecture');
+
+  const semRes = PBRAG.retrieve('what programming language is used for web apps?');
+  assert.ok(semRes.chunks.some((c) => c.docId === 'doc-lang'));
+
+  const emptyRes = PBRAG.retrieve('weather in Antarctica tomorrow');
+  assert.equal(emptyRes.chunks.length, 0);
+
+  // 48. Optional Downloadable Knowledge Packs
+  const packInfo = await PBRAG.loadKnowledgePackFromUrl('https://example.invalid/pack.json', {
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        id: 'pack-physics',
+        documents: [
+          { id: 'phys-1', title: 'Relativity Notes', text: 'Special relativity links space and time with constant speed of light.' },
+        ],
+      }),
+    }),
+  });
+  assert.equal(packInfo.packId, 'pack-physics');
+  assert.equal(packInfo.indexedChunks, 1);
+  assert.equal(PBRAG.retrieve('speed of light relativity').chunks.length, 1);
+  PBRAG.unloadKnowledgePack('pack-physics');
+  assert.equal(PBRAG.listIndexedSources().some((s) => s.packId === 'pack-physics'), false);
+
+  // 49. Conflict Detection Across Sources
+  PBRAG.clearIndex();
+  PBRAG.indexDocument({
+    id: 'atlas-a',
+    title: 'Press Release 2023',
+    text: 'Project Atlas launched in 2023 as a browser-native toolkit.',
+  });
+  PBRAG.indexDocument({
+    id: 'atlas-b',
+    title: 'Roadmap Memo',
+    text: 'Project Atlas launched in 2025 as a browser-native toolkit.',
+  });
+  const conflictRes = PBRAG.retrieve('When did Project Atlas launch?');
+  assert.ok(conflictRes.conflicts.length >= 1);
+  assert.equal(conflictRes.confidence, 'low');
+  assert.match(conflictRes.uncertaintyNotice, /Conflicting information detected/i);
+  assert.match(conflictRes.promptContext, /Uncertainty & Conflict Note/i);
+
+  // 50. Uncertainty Communication & Context Budget (maxChars)
+  PBRAG.clearIndex();
+  PBRAG.indexDocument({
+    id: 'budget-1',
+    title: 'Long Doc 1',
+    text: 'Quantum computing uses qubits and superposition gates for specialized optimization tasks.',
+  });
+  PBRAG.indexDocument({
+    id: 'budget-2',
+    title: 'Long Doc 2',
+    text: 'Quantum computing error correction relies on logical qubits and stabilizer codes.',
+  });
+  const ungrounded = PBRAG.retrieve('obscure topic with no matching docs');
+  assert.equal(ungrounded.confidence, 'low');
+  assert.match(ungrounded.uncertaintyNotice, /No indexed document/i);
+
+  const budgeted = PBRAG.retrieve('quantum computing qubits', { topK: 2, maxChars: 95 });
+  assert.equal(budgeted.chunks.length, 1);
+
+  // 51. Offline Retrieval Without Network Calls
+  const savedFetchRag = global.fetch;
+  let ragFetchCount = 0;
+  global.fetch = async () => {
+    ragFetchCount++;
+    return { ok: false, headers: { get: () => 'application/json' }, json: async () => ({}) };
+  };
+  const offlineRes = PBRAG.retrieve('quantum computing qubits');
+  assert.ok(offlineRes.chunks.length >= 1);
+  assert.equal(ragFetchCount, 0);
+  global.fetch = savedFetchRag;
+  PBRAG.clearIndex();
 
   console.log('All PrismBot 2.0 tests passed!');
 })();
