@@ -2217,5 +2217,98 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(codeFixTurns, 2);
   assert.match(codeFixMsg.text, /def safe_div\(a, b\):/);
 
+  // 86. Quoted Multiline CSV, Blank vs Zero & Row-Level Evidence
+  const multiCsv = [
+    'item,note,amount',
+    'Widget,"Line 1\nLine 2",0',
+    'Gadget,"Single line",',
+    'Sensor,"Third row",40',
+  ].join('\n');
+  const multiCsvB64 = Buffer.from(multiCsv, 'utf8').toString('base64');
+  const rMultiCsv = await ask('Show Widget and Sensor amount stats', [], {
+    attachments: [{ name: 'orders.csv', mimeType: 'text/csv', dataBase64: multiCsvB64 }],
+  });
+  assert.match(rMultiCsv.assistantMsg.text, /3 rows × 3 columns/);
+  assert.match(rMultiCsv.assistantMsg.text, /min=0/);
+  assert.match(rMultiCsv.assistantMsg.text, /2 non-blank, 1 blank/);
+  assert.match(rMultiCsv.assistantMsg.text, /Row 1/);
+
+  // 87. Nested JSON Field Path Evidence & UTF-8 Text Line Evidence
+  const nestedJsonB64 = Buffer.from(
+    JSON.stringify({ company: { metrics: { q4Revenue: 942500, region: 'EMEA' } } }),
+    'utf8'
+  ).toString('base64');
+  const rNestedJson = await ask('What is q4Revenue?', [], {
+    attachments: [{ name: 'metrics.json', mimeType: 'application/json', dataBase64: nestedJsonB64 }],
+  });
+  assert.match(rNestedJson.assistantMsg.text, /\$\.company\.metrics\.q4Revenue/);
+  assert.match(rNestedJson.assistantMsg.text, /942500/);
+
+  const utf8TxtB64 = Buffer.from('Header line\nCafé résumé 東京 branch revenue grew 18%.\nClosing line', 'utf8').toString('base64');
+  const rUtf8Txt = await ask('What happened at the Café résumé branch?', [], {
+    attachments: [{ name: 'notes-utf8.txt', mimeType: 'text/plain', dataBase64: utf8TxtB64 }],
+  });
+  assert.match(rUtf8Txt.assistantMsg.text, /L2:/);
+  assert.match(rUtf8Txt.assistantMsg.text, /Café résumé 東京/);
+
+  // 88. Text PDF vs Scanned/Unsupported PDF — Strictly On-Device by Default
+  let pdfFetchCalls = 0;
+  const savedFetchPdf = global.fetch;
+  global.fetch = async () => {
+    pdfFetchCalls++;
+    return { ok: false, headers: { get: () => 'application/json' }, json: async () => ({}) };
+  };
+  const textPdfRaw = '%PDF-1.4\n1 0 obj << /Type /Page >> endobj\nBT (Revenue rose 14 percent in Q4) Tj ET\n2 0 obj << /Type /Page >> endobj\nBT [(Operating ) -20 (margin hit 22 percent)] TJ ET';
+  const textPdfB64 = Buffer.from(textPdfRaw, 'utf8').toString('base64');
+  const rTextPdf = await ask('Summarize the PDF', [], {
+    attachments: [{ name: 'q4.pdf', mimeType: 'application/pdf', dataBase64: textPdfB64 }],
+  });
+  assert.equal(pdfFetchCalls, 0);
+  assert.match(rTextPdf.assistantMsg.text, /\[Page 1\] Revenue rose 14 percent/);
+  assert.match(rTextPdf.assistantMsg.text, /\[Page 2\] Operating margin hit 22 percent/);
+
+  const scannedPdfB64 = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Page /Subtype /Image >> endobj\nstream\n\x00\x01\x02\x03\nendstream', 'utf8').toString('base64');
+  const rScannedPdf = await ask('Read this scanned PDF', [], {
+    attachments: [{ name: 'scan.pdf', mimeType: 'application/pdf', dataBase64: scannedPdfB64 }],
+  });
+  assert.equal(pdfFetchCalls, 0);
+  assert.match(rScannedPdf.assistantMsg.text, /Unsupported \/ Scanned PDF/i);
+  global.fetch = savedFetchPdf;
+
+  // 89. Large CSV Partial-File Labeling & Incremental Cancellation
+  const largeCsvLines = ['id,val'];
+  for (let i = 1; i <= 50; i++) largeCsvLines.push(`${i},${i * 10}`);
+  const largeCsvB64 = Buffer.from(largeCsvLines.join('\n'), 'utf8').toString('base64');
+  const rPartialCsv = await ask('Analyze this dataset', [], {
+    attachments: [{ name: 'big.csv', mimeType: 'text/csv', dataBase64: largeCsvB64 }],
+    settings: { prismbotMaxCsvRows: 10 },
+  });
+  assert.match(rPartialCsv.assistantMsg.text, /Partial-file analysis/i);
+  assert.match(rPartialCsv.assistantMsg.text, /10\+ rows/);
+
+  const csvAbortCtrl = new AbortController();
+  csvAbortCtrl.abort();
+  const abortedCsvMsg = { id: 'a-csv-abort', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-csv-abort', role: 'user', text: 'Analyze this csv', attachments: [{ name: 'big.csv', mimeType: 'text/csv', dataBase64: largeCsvB64 }] },
+        abortedCsvMsg,
+      ],
+    },
+    assistantMsg: abortedCsvMsg,
+    signal: csvAbortCtrl.signal,
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: {},
+      dotMemory: [],
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.doesNotMatch(abortedCsvMsg.text, /Partial-file analysis/i);
+
   console.log('All PrismBot 2.0 tests passed!');
 })();

@@ -1580,6 +1580,74 @@
     return cells;
   }
 
+  function parseCsvRecords(text, delim = ',', { maxRows = 2000, signal = null } = {}) {
+    const src = String(text || '');
+    const records = [];
+    let row = [];
+    let cur = '';
+    let inQuotes = false;
+    let truncated = false;
+    let cancelled = false;
+
+    const pushRow = () => {
+      row.push(cur.trim());
+      cur = '';
+      if (row.length === 1 && row[0] === '') {
+        row = [];
+        return false;
+      }
+      records.push(row);
+      row = [];
+      return true;
+    };
+
+    for (let i = 0; i < src.length; i++) {
+      if (signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+      const ch = src[i];
+      if (ch === '"') {
+        if (inQuotes && src[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delim && !inQuotes) {
+        row.push(cur.trim());
+        cur = '';
+      } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+        if (ch === '\r' && src[i + 1] === '\n') i++;
+        pushRow();
+        if (records.length - 1 >= maxRows && i < src.length - 1) {
+          // Check if remaining content is non-empty
+          if (src.slice(i + 1).trim().length > 0) {
+            truncated = true;
+            break;
+          }
+        }
+      } else {
+        cur += ch;
+      }
+    }
+
+    if (!cancelled && !truncated && (cur.length > 0 || row.length > 0)) {
+      pushRow();
+    }
+
+    if (records.length === 0) {
+      return { headers: [], rows: [], truncated: false, cancelled };
+    }
+    const headers = records[0];
+    let rows = records.slice(1);
+    if (rows.length > maxRows) {
+      rows = rows.slice(0, maxRows);
+      truncated = true;
+    }
+    return { headers, rows, truncated, cancelled };
+  }
+
   function analyzeImageMeta(att) {
     if (typeof Image === 'undefined' || typeof document === 'undefined') {
       return Promise.resolve(`🖼️ **${att.name || 'image'}** (${att.mimeType || 'image'})`);
@@ -2353,12 +2421,13 @@
     return '';
   }
 
-  function analyzeCsvFile(name, text, userText, logThought) {
+  function analyzeCsvFile(name, text, userText, logThought, opts = {}) {
     const delim = name.endsWith('.tsv') ? '\t' : ',';
-    const rawLines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (rawLines.length === 0) return `📊 **${name}** is empty.`;
-    const headers = parseDelimitedRow(rawLines[0], delim);
-    const rows = rawLines.slice(1).map((l) => parseDelimitedRow(l, delim));
+    const maxRows = Number(opts.maxRows) > 0 ? Number(opts.maxRows) : 2000;
+    const parsedCsv = parseCsvRecords(text, delim, { maxRows, signal: opts.signal || null });
+    if (parsedCsv.cancelled) return '';
+    const { headers, rows, truncated } = parsedCsv;
+    if (headers.length === 0) return `📊 **${name}** is empty.`;
     const intent = analyzeUserIntent(userText, true);
 
     if (/\b(to json|convert.*json|as json)\b/i.test(userText)) {
@@ -2373,23 +2442,29 @@
     }
 
     const profile = profileTabularData(headers, rows);
+    const partialBanner = truncated
+      ? `⚠️ **Partial-file analysis:** inspected first ${rows.length} data row(s) (limit ${maxRows}) of a larger dataset.`
+      : '';
 
     if (intent.isChart) {
-      return recommendChartsForDataset(name, profile, userText, intent, logThought);
+      const rep = recommendChartsForDataset(name, profile, userText, intent, logThought);
+      return partialBanner ? `${partialBanner}\n\n${rep}` : rep;
     }
 
     if (intent.isInsights) {
-      return buildTabularInsightsReport(name, profile, logThought);
+      const rep = buildTabularInsightsReport(name, profile, logThought);
+      return partialBanner ? `${partialBanner}\n\n${rep}` : rep;
     }
 
     if (intent.isDataQA) {
       const qaAnswer = answerTabularQuestion(name, profile, headers, rows, userText);
-      if (qaAnswer) return qaAnswer;
+      if (qaAnswer) return partialBanner ? `${partialBanner}\n\n${qaAnswer}` : qaAnswer;
     }
 
     const qTokens = tokenizeKeywords(userText);
+    const indexedRows = rows.map((r, idx) => ({ rowNum: idx + 1, cells: r }));
     const matchedRows = qTokens.length
-      ? rows.filter((r) => scoreOverlap(qTokens, r.join(' ')) > 0).slice(0, 6)
+      ? indexedRows.filter((ir) => scoreOverlap(qTokens, ir.cells.join(' ')) > 0).slice(0, 6)
       : [];
 
     // Check for targeted top-N query
@@ -2399,36 +2474,41 @@
       const n = Math.min(10, Number(topM[1]));
       const targetCol = headers.findIndex((h) => h.toLowerCase().includes(topM[2].trim()));
       if (targetCol >= 0) {
-        const sortedRows = [...rows]
-          .filter((r) => parseNumericValue(r[targetCol]) !== null)
-          .sort((a, b) => parseNumericValue(b[targetCol]) - parseNumericValue(a[targetCol]))
+        const sortedRows = [...indexedRows]
+          .filter((ir) => parseNumericValue(ir.cells[targetCol]) !== null)
+          .sort((a, b) => parseNumericValue(b.cells[targetCol]) - parseNumericValue(a.cells[targetCol]))
           .slice(0, n);
         if (sortedRows.length > 0) {
           targetedInsight =
             `**Top ${sortedRows.length} by ${headers[targetCol]}:**\n` +
-            sortedRows.map((r, i) => `${i + 1}. ${headers.map((h, idx) => `${h}: \`${r[idx]}\``).join(' · ')}`).join('\n');
+            sortedRows.map((ir, i) => `${i + 1}. [Row ${ir.rowNum}] ${headers.map((h, idx) => `${h}: \`${ir.cells[idx] ?? ''}\``).join(' · ')}`).join('\n');
         }
       }
     }
 
-    const previewRows = (matchedRows.length ? matchedRows : rows.slice(0, 5)).map(
-      (r) => '| ' + headers.map((_, idx) => (r[idx] || '').replace(/\|/g, '\\|')).join(' | ') + ' |'
+    const displayItems = matchedRows.length ? matchedRows : indexedRows.slice(0, 5);
+    const previewRows = displayItems.map(
+      (ir) => `| Row ${ir.rowNum} | ` + headers.map((_, idx) => (ir.cells[idx] ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')).join(' | ') + ' |'
     );
     const table =
-      '| ' + headers.map((h) => h || 'Col').join(' | ') + ' |\n' +
-      '| ' + headers.map(() => '---').join(' | ') + ' |\n' +
+      '| Row | ' + headers.map((h) => h || 'Col').join(' | ') + ' |\n' +
+      '| --- | ' + headers.map(() => '---').join(' | ') + ' |\n' +
       previewRows.join('\n');
 
     const parts = [
-      `### 📊 ${name} (${rows.length} rows × ${headers.length} columns)`,
-      `**Schema:** ${profile.columns.map((c) => `\`${c.name}\` (*${c.type}*)`).join(' · ')}`,
+      `### 📊 ${name} (${rows.length}${truncated ? '+' : ''} rows × ${headers.length} columns)`,
+      `**Schema:** ${profile.columns.map((c) => `\`${c.name}\` (*${c.type}*, ${c.nonEmpty} non-blank, ${c.missing} blank)`).join(' · ')}`,
     ];
+    if (partialBanner) parts.unshift(partialBanner);
     if (targetedInsight) parts.push(targetedInsight);
     parts.push(matchedRows.length ? `**Matching Rows (${matchedRows.length}):**\n${table}` : `**Preview:**\n${table}`);
     if (profile.numericCols.length > 0) {
       parts.push(
         `**Numeric Column Stats:**\n` +
-          profile.numericCols.slice(0, 6).map((c) => `- **${c.name}**: sum=${c.stats.sum}, avg=${c.stats.mean}, median=${c.stats.median}, min=${c.stats.min}, max=${c.stats.max}`).join('\n')
+          profile.numericCols
+            .slice(0, 6)
+            .map((c) => `- **${c.name}**: sum=${c.stats.sum}, avg=${c.stats.mean}, median=${c.stats.median}, min=${c.stats.min}, max=${c.stats.max} (${c.nonEmpty} non-blank, ${c.missing} blank)`)
+            .join('\n')
       );
     }
     return parts.join('\n\n');
@@ -2615,18 +2695,43 @@
   }
 
   function analyzePdfFile(name, text) {
-    const pageMatches = text.match(/\/Type\s*\/Page\b/g);
-    const pageCount = pageMatches ? pageMatches.length : 0;
-    const literalRuns = (text.match(/\(([^()\\]{3,120})\)\s*Tj/g) || [])
-      .map((m) => m.replace(/^\(|\)\s*Tj$/g, ''))
-      .filter((s) => /[a-zA-Z]{2,}/.test(s))
-      .slice(0, 25);
+    const src = String(text || '');
+    const pageMarkers = [...src.matchAll(/\/Type\s*\/Page\b/g)].map((m) => m.index);
+    const pageCount = pageMarkers.length;
+    const findPageForOffset = (idx) => {
+      if (pageMarkers.length === 0) return 1;
+      let page = 1;
+      for (let i = 0; i < pageMarkers.length; i++) {
+        if (idx >= pageMarkers[i]) page = i + 1;
+      }
+      return page;
+    };
+
+    const runs = [];
+    for (const m of src.matchAll(/\(([^()\\]{2,180})\)\s*Tj/g)) {
+      const s = m[1].trim();
+      if (/[a-zA-Z0-9]{2,}/.test(s)) runs.push({ page: findPageForOffset(m.index), text: s });
+    }
+    for (const m of src.matchAll(/\[([^\]]{2,360})\]\s*TJ/g)) {
+      const inner = [...m[1].matchAll(/\(([^()\\]{1,120})\)/g)].map((p) => p[1]).join('');
+      if (/[a-zA-Z0-9]{2,}/.test(inner)) runs.push({ page: findPageForOffset(m.index), text: inner.trim() });
+    }
 
     let out = `### 📕 ${name} (PDF${pageCount ? `, ~${pageCount} page(s)` : ''})`;
-    if (literalRuns.length > 0) {
-      out += `\n\n**Extracted Text:**\n> ${literalRuns.join(' ').slice(0, 900)}`;
+    if (runs.length > 0) {
+      const byPage = new Map();
+      for (const r of runs.slice(0, 40)) {
+        if (!byPage.has(r.page)) byPage.set(r.page, []);
+        byPage.get(r.page).push(r.text);
+      }
+      const formatted = [...byPage.entries()]
+        .map(([p, arr]) => `[Page ${p}] ${arr.join(' ')}`)
+        .join('\n')
+        .slice(0, 1200);
+      out += `\n\n**Extracted Text (On-Device):**\n> ${formatted}`;
     } else {
-      out += '\n\nThis PDF uses compressed/binary streams or scanned pages. Copy-paste the text or attach a `.txt`/`.md`/`.csv` export for full local analysis.';
+      out +=
+        '\n\n**Unsupported / Scanned PDF (On-Device):** No extractable text operators found — this PDF appears to use scanned images or compressed binary streams. Copy-paste the text or attach a `.txt`/`.md`/`.csv` export for local analysis.';
     }
     return out;
   }
@@ -2667,6 +2772,13 @@
 
     const headings = lines.filter((l) => /^#{1,3}\s+/.test(l)).slice(0, 8);
     const qTokens = tokenizeKeywords(userText);
+    const matchedLines = qTokens.length
+      ? lines
+          .map((l, idx) => ({ num: idx + 1, text: l.trim(), sc: scoreOverlap(qTokens, l) }))
+          .filter((x) => x.text && x.sc > 0)
+          .sort((a, b) => b.sc - a.sc)
+          .slice(0, 4)
+      : [];
     const sentences = text.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/).filter((s) => s.length > 20);
     const ranked = sentences
       .map((s) => ({ s, sc: scoreOverlap(qTokens, s) }))
@@ -2678,11 +2790,14 @@
     if (headings.length > 0) {
       parts.push(`**Sections:** ${headings.map((h) => h.replace(/^#+\s*/, '')).join(' · ')}`);
     }
+    if (matchedLines.length > 0) {
+      parts.push(`**Matched Lines:**\n` + matchedLines.map((ml) => `- **L${ml.num}:** ${ml.text.slice(0, 220)}`).join('\n'));
+    }
     parts.push(`**Key Excerpt:**\n> ${(ranked.length ? ranked.join(' ') : text.slice(0, 600)).slice(0, 900)}`);
     return parts.join('\n\n');
   }
 
-  async function inspectAttachments(history, userText, logThought) {
+  async function inspectAttachments(history, userText, logThought, opts = {}) {
     let atts = [];
     for (let i = history.length - 1; i >= 0; i--) {
       const m = history[i];
@@ -2697,6 +2812,7 @@
 
     const reports = [];
     for (const att of atts) {
+      if (opts.signal?.aborted) break;
       if (!att) continue;
       const name = att.name || 'file';
       const lowerName = name.toLowerCase();
@@ -2722,14 +2838,17 @@
           att.mimeType === 'application/pdf' ||
           /wordprocessingml|spreadsheetml/i.test(att.mimeType || '')) {
         let serverParsed = null;
-        try {
-          const pResp = await fetch('/api/prismbot/parse-file', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, mimeType: att.mimeType || '', dataBase64: att.dataBase64 }),
-          });
-          if (pResp.ok) serverParsed = await pResp.json();
-        } catch {}
+        if (opts.allowServerParse === true) {
+          try {
+            const pResp = await fetch('/api/prismbot/parse-file', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name, mimeType: att.mimeType || '', dataBase64: att.dataBase64 }),
+              signal: opts.signal,
+            });
+            if (pResp.ok) serverParsed = await pResp.json();
+          } catch {}
+        }
 
         if (serverParsed?.ok && serverParsed.text) {
           const pagesNote = serverParsed.meta?.pages ? `, ~${serverParsed.meta.pages} page(s)` : '';
@@ -2738,22 +2857,26 @@
         } else if (lowerName.endsWith('.pdf') || att.mimeType === 'application/pdf') {
           reports.push(analyzePdfFile(name, decoded));
         } else {
-          reports.push(`📎 **${name}** (${att.mimeType || 'office document'}) — could not extract text locally.`);
+          reports.push(`📎 **${name}** (${att.mimeType || 'office document'}) — on-device parsing for this binary format is unavailable.`);
         }
       } else if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) {
-        reports.push(analyzeCsvFile(name, decoded, userText, logThought));
+        const csvReport = analyzeCsvFile(name, decoded, userText, logThought, {
+          signal: opts.signal,
+          maxRows: opts.maxCsvRows,
+        });
+        if (csvReport) reports.push(csvReport);
       } else if (lowerName.endsWith('.json') || att.mimeType === 'application/json') {
         reports.push(analyzeJsonFile(name, decoded, userText, logThought));
       } else if (/\.(js|ts|jsx|tsx|py|html|css|java|cpp|c|go|rs|sh|ps1|sql)$/i.test(lowerName)) {
         let rep = analyzeCodeFile(name, decoded, userText);
         if (decoded.length > 2500) {
-          rep += `\n\n**Relevant Excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
+          rep += `\n\n⚠️ **Partial-file excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
         }
         reports.push(rep);
       } else {
         let rep = analyzeTextOrLogFile(name, decoded, userText);
         if (decoded.length > 2500) {
-          rep += `\n\n**Relevant Excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
+          rep += `\n\n⚠️ **Partial-file excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
         }
         reports.push(rep);
       }
@@ -3297,7 +3420,11 @@
     localTools.forEach((t) => logThought(`• Tool [${t.tool}] → ${t.result}`));
 
     const textUtilOut = tryTextUtility(userText);
-    const attachmentReports = await inspectAttachments(history, userText, logThought);
+    const attachmentReports = await inspectAttachments(history, userText, logThought, {
+      signal,
+      allowServerParse: Boolean(runtime.settings?.prismbotAllowServerParse === true),
+      maxCsvRows: runtime.settings?.prismbotMaxCsvRows,
+    });
     if (attachmentReports.length > 0) {
       logThought(`• Analyzed ${attachmentReports.length} attached file(s) locally.`);
     }
