@@ -221,6 +221,8 @@
     text = text.replace(/<think>[\s\S]*$/gi, '');
     text = text.replace(/<\/think>/gi, '');
     text = text.replace(/<tool\b[^>]*>[\s\S]*?<\/tool>/gi, '');
+    text = text.replace(/<tool_call\b[^>]*>[\s\S]*?<\/tool_call>/gi, '');
+    text = text.replace(/<tool_result\b[^>]*>[\s\S]*?<\/tool_result>/gi, '');
     text = text.replace(/^\s*(?:Internal reasoning|Private thought|Scratchpad)\s*:\s*/i, '');
     return text.trim();
   }
