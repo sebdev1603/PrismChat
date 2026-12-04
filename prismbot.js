@@ -4213,6 +4213,7 @@
             let thoughtStarted = false;
             const parser = createThinkTagParser(
               (thoughtChunk) => {
+                if (signal?.aborted) return;
                 if (runtime.showThinking) {
                   if (!thoughtStarted) {
                     thoughtStarted = true;
@@ -4223,6 +4224,7 @@
                 }
               },
               (textChunk) => {
+                if (signal?.aborted) return;
                 turnText += textChunk;
                 if (!turnText.trimStart().startsWith('<tool')) {
                   if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
@@ -4232,10 +4234,26 @@
               }
             );
 
-            for await (const chunk of chunks) {
-              if (signal?.aborted) break;
-              const delta = chunk.choices?.[0]?.delta?.content || '';
-              if (delta) parser.push(delta);
+            const onAbortStream = () => {
+              if (typeof activeEngine.interruptGenerate === 'function') {
+                try {
+                  activeEngine.interruptGenerate();
+                } catch {}
+              }
+            };
+            if (signal && typeof signal.addEventListener === 'function') {
+              signal.addEventListener('abort', onAbortStream, { once: true });
+            }
+            try {
+              for await (const chunk of chunks) {
+                if (signal?.aborted) break;
+                const delta = chunk.choices?.[0]?.delta?.content || '';
+                if (delta) parser.push(delta);
+              }
+            } finally {
+              if (signal && typeof signal.removeEventListener === 'function') {
+                signal.removeEventListener('abort', onAbortStream);
+              }
             }
             parser.end();
             runtime.markThinkingDone(assistantMsg);

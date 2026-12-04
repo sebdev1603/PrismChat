@@ -25,6 +25,7 @@
   let chunks = [];
   let docFreq = new Map();
   let totalDocLen = 0;
+  const scopeStatsCache = new Map();
 
   function tokenize(text) {
     return String(text || '')
@@ -93,6 +94,7 @@
   function rebuildCorpusStats() {
     docFreq = new Map();
     totalDocLen = 0;
+    scopeStatsCache.clear();
     for (const c of chunks) {
       totalDocLen += c.docLen;
       for (const term of c.tf.keys()) {
@@ -252,6 +254,7 @@
     chunks = [];
     docFreq = new Map();
     totalDocLen = 0;
+    scopeStatsCache.clear();
   }
 
   function scoreBm25(queryTokens, chunk, N, avgDocLen, localDf) {
@@ -381,19 +384,33 @@
         })
       );
 
-    const scopedChunks = chatId
-      ? chunks.filter((c) => c.sourceType === 'knowledge_pack' || c.chatId === String(chatId))
-      : chunks.filter((c) => !c.chatId || c.sourceType === 'knowledge_pack');
+    const scopeKey = chatId ? `chat:${String(chatId)}` : '__unscoped__';
+    let baseScope = scopeStatsCache.get(scopeKey);
+    if (!baseScope) {
+      const scopedChunks = chatId
+        ? chunks.filter((c) => c.sourceType === 'knowledge_pack' || c.chatId === String(chatId))
+        : chunks.filter((c) => !c.chatId || c.sourceType === 'knowledge_pack');
+      const df = new Map();
+      let len = 0;
+      for (const c of scopedChunks) {
+        len += c.docLen;
+        for (const term of c.tf.keys()) {
+          df.set(term, (df.get(term) || 0) + 1);
+        }
+      }
+      baseScope = { scopedChunks, df, len };
+      scopeStatsCache.set(scopeKey, baseScope);
+    }
 
-    const pool = [...scopedChunks, ...ephemeralChunks];
+    const pool = [...baseScope.scopedChunks, ...ephemeralChunks];
     if (pool.length === 0) {
       const unc = assessUncertainty([], []);
       return { chunks: [], sources: [], conflicts: [], ...unc, promptContext: '' };
     }
 
-    const localDf = new Map();
-    let localLen = 0;
-    for (const c of pool) {
+    const localDf = ephemeralChunks.length > 0 ? new Map(baseScope.df) : baseScope.df;
+    let localLen = baseScope.len;
+    for (const c of ephemeralChunks) {
       localLen += c.docLen;
       for (const term of c.tf.keys()) {
         localDf.set(term, (localDf.get(term) || 0) + 1);

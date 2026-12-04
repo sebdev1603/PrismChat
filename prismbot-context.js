@@ -11,6 +11,7 @@
 
   const PIVOT_PATTERN = /\b(by the way|new topic|changing subject|change the subject|unrelated question|switching gears|on a different note)\b/i;
   const ANAPHORA_PATTERN = /\b(it|its|that|this|them|those|these|the previous one|the code above|above code|that number|that result)\b/i;
+  const msgEmbeddingCache = new WeakMap();
 
   function msgFingerprint(m) {
     if (!m) return 'null';
@@ -387,7 +388,12 @@
 
       let score = 0;
       if (memApi && qVec) {
-        score = memApi.cosineSimilarity(qVec, memApi.computeEmbedding(txt)) * 0.65;
+        let cached = msgEmbeddingCache.get(m);
+        if (!cached || cached.len !== txt.length || cached.head !== txt.slice(0, 32)) {
+          cached = { len: txt.length, head: txt.slice(0, 32), vec: memApi.computeEmbedding(txt) };
+          msgEmbeddingCache.set(m, cached);
+        }
+        score = memApi.cosineSimilarity(qVec, cached.vec) * 0.65;
       }
       if (qTokens.length > 0) {
         const lower = txt.toLowerCase();

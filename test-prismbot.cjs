@@ -2348,5 +2348,95 @@ async function ask(text, history = [], opts = {}) {
   assert.match(qualitySysPrompt, /without filler preambles/i);
   assert.match(qualitySysPrompt, /strict output format/i);
 
+  // 91. Stop Latency: interruptGenerate Called Immediately & Late Chunks Blocked After Abort
+  let interruptCalled = false;
+  const stopDecodeCtrl = new AbortController();
+  const stopDecodeMsg = { id: 'a-stop-91', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-stop-91', role: 'user', text: 'Write a detailed guide on caching.', attachments: [] },
+        stopDecodeMsg,
+      ],
+    },
+    assistantMsg: stopDecodeMsg,
+    signal: stopDecodeCtrl.signal,
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: { prismbotThinkingMode: 'fast', prismbotWebGpuModel: 'auto' },
+      dotMemory: [],
+      webLlmEngine: {
+        interruptGenerate() {
+          interruptCalled = true;
+        },
+        chat: {
+          completions: {
+            async create() {
+              return (async function* () {
+                yield { choices: [{ delta: { content: 'First ' } }] };
+                yield { choices: [{ delta: { content: 'visible ' } }] };
+                stopDecodeCtrl.abort();
+                yield { choices: [{ delta: { content: 'LATE_CHUNK_SHOULD_NOT_APPEAR' } }] };
+              })();
+            },
+          },
+        },
+      },
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(interruptCalled, true);
+  assert.doesNotMatch(stopDecodeMsg.text, /LATE_CHUNK_SHOULD_NOT_APPEAR/);
+
+  // 92. Rapid Model Switch Unloads Previous Engine & Leaves One Active Model
+  await PBI.unload();
+  const unloadedIds = [];
+  const switchLoaders = {
+    importWebLlm: async () => ({
+      CreateMLCEngine: async (id) => ({
+        id,
+        chat: { completions: { create: async () => (async function* () {})() } },
+        unload: async () => { unloadedIds.push(id); },
+      }),
+    }),
+  };
+  await PBI.loadWebLlmEngine('Qwen2.5-0.5B-Instruct-q4f32_1-MLC', { loaders: switchLoaders });
+  await PBI.loadWebLlmEngine('Qwen2.5-1.5B-Instruct-q4f16_1-MLC', { loaders: switchLoaders });
+  assert.deepEqual(unloadedIds, ['Qwen2.5-0.5B-Instruct-q4f32_1-MLC']);
+  assert.equal(PBI.getStatus().modelId, 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC');
+
+  // 93. Cancellation During Model Download Unloads Late-Resolving Engine
+  await PBI.unload();
+  let lateUnloaded = false;
+  let resolveSlowCreate;
+  const slowLoader = {
+    importWebLlm: async () => ({
+      CreateMLCEngine: async () =>
+        new Promise((r) => {
+          resolveSlowCreate = r;
+        }),
+    }),
+  };
+  const dlAbort = new AbortController();
+  const pendingLoad = PBI.loadWebLlmEngine('Qwen2.5-0.5B-Instruct-q4f32_1-MLC', {
+    loaders: slowLoader,
+    signal: dlAbort.signal,
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  dlAbort.abort();
+  const abortedEngineRes = await pendingLoad;
+  assert.equal(abortedEngineRes, null);
+  resolveSlowCreate({
+    unload: async () => {
+      lateUnloaded = true;
+    },
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(lateUnloaded, true);
+  await PBI.unload();
+
   console.log('All PrismBot 2.0 tests passed!');
 })();
