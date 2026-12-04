@@ -245,6 +245,7 @@
     models: [...DEFAULT_MODELS],
     liveModelIds: [],
     selectedModel: 'auto',
+    pendingModelId: null,
     chats: [],
     activeChatId: null,
     attachments: [], // { name, mimeType, dataBase64, previewUrl }
@@ -1222,9 +1223,17 @@
     const keyChanged = key !== state.apiKey;
     state.apiKey = key;
     localStorage.setItem('prismchat_api_key', key);
+    if (els.settingsApiKey) els.settingsApiKey.value = key;
     if (keyChanged) {
       resetPaidWebUnlock(false);
     }
+
+    if (state.pendingModelId && !isOpenAiModelId(state.pendingModelId)) {
+      state.selectedModel = state.pendingModelId;
+    } else if (isOpenAiModelId(state.selectedModel)) {
+      state.selectedModel = 'gemini-4-hydrogen';
+    }
+    state.pendingModelId = null;
 
     const user = {
       id: 'apikey-user',
@@ -1253,6 +1262,7 @@
     state.openaiApiKey = key;
     localStorage.setItem('prismchat_openai_provider', providerKey);
     localStorage.setItem('prismchat_openai_base_url', baseUrl);
+    if (els.settingsOpenaiKey) els.settingsOpenaiKey.value = key;
     if (key) {
       localStorage.setItem('prismchat_openai_key', key);
     } else {
@@ -1263,9 +1273,12 @@
     if (providerKey === 'openrouter') {
       fetchOpenRouterFreeModels();
     }
-    if (cfg.models?.[0]) {
+    if (state.pendingModelId && isOpenAiModelId(state.pendingModelId)) {
+      state.selectedModel = state.pendingModelId;
+    } else if (cfg.models?.[0]) {
       state.selectedModel = cfg.models[0].id;
     }
+    state.pendingModelId = null;
 
     const user = {
       id: `openai-${providerKey}`,
@@ -1326,6 +1339,8 @@
 
   function openAuthModal() {
     hideAuthError();
+    if (els.directApiKey) els.directApiKey.value = state.apiKey || '';
+    if (els.openaiApiKey) els.openaiApiKey.value = state.openaiApiKey || '';
     els.authScreen.classList.remove('hidden');
   }
 
@@ -1566,7 +1581,7 @@
     renderModelDropdown();
     startDotSync();
 
-    if (authMode !== 'demo' && authMode !== 'antigravity' && authMode !== 'guest') {
+    if (authMode !== 'demo' && authMode !== 'antigravity' && authMode !== 'guest' && (state.apiKey || state.accessToken)) {
       fetchAvailableModels();
     }
     if (!matchMedia('(max-width: 768px)').matches) els.promptInput.focus();
@@ -1863,6 +1878,7 @@
           return;
         }
         if (needsOpenAiKey) {
+          state.pendingModelId = model.id;
           els.modelDropdown.classList.add('hidden');
           openAuthModal();
           selectAuthTab('openai');
@@ -1870,6 +1886,7 @@
           return;
         }
         if (needsGeminiSignIn) {
+          state.pendingModelId = model.id;
           els.modelDropdown.classList.add('hidden');
           openAuthModal();
           selectAuthTab('apikey');
@@ -2441,15 +2458,22 @@
     await streamGeminiReply(chat, assistantMsg);
   }
 
+  function isOpenAiModelId(id) {
+    if (!id) return false;
+    const found = state.models.find((m) => m.id === id);
+    if (found) return found.provider === 'openai';
+    return id.includes('/') || /^(?:deepseek-|gpt-|llama)/i.test(id);
+  }
+
   function buildGeminiRequest(endpointUrl) {
     const headers = { 'Content-Type': 'application/json' };
     let url = endpointUrl;
 
-    // If user explicitly provided an API key (either standalone or fallback), use it
-    if (state.authMode === 'apikey' || (state.authMode === 'google' && state.apiKey)) {
+    // Use saved Gemini API key or Google OAuth token regardless of which provider tab was used last
+    if (state.apiKey) {
       const sep = url.includes('?') ? '&' : '?';
       url = `${url}${sep}key=${encodeURIComponent(state.apiKey)}`;
-    } else if (state.authMode === 'google' && state.accessToken) {
+    } else if (state.accessToken) {
       headers['Authorization'] = `Bearer ${state.accessToken}`;
       if (state.gcpProjectId) {
         headers['x-goog-user-project'] = state.gcpProjectId;
@@ -2831,7 +2855,7 @@
 
     const targetModelObj = state.models.find((m) => m.id === targetModelId);
     if (
-      targetModelObj?.provider === 'openai' ||
+      isOpenAiModelId(targetModelId) ||
       (state.authMode === 'openai' && (!targetModelObj || targetModelObj.id === 'auto'))
     ) {
       await runOpenAiStream(chat, assistantMsg, state.abortController.signal);
@@ -2856,6 +2880,13 @@
     // Local Antigravity mode (isolated on user's machine)
     if (state.authMode === 'antigravity') {
       await runAntigravityStream(chat, assistantMsg, state.abortController.signal);
+      finishStream(chat, assistantMsg);
+      return;
+    }
+
+    if (!state.apiKey && !state.accessToken) {
+      assistantMsg.text =
+        '⚠️ **Gemini API key needed.** Click **Sign in** → **AI Studio Key** (or **Settings**) to add your free Gemini API key.';
       finishStream(chat, assistantMsg);
       return;
     }
