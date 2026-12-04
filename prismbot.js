@@ -3251,6 +3251,51 @@
         );
       }
 
+      const ragApi = typeof window !== 'undefined' ? window.PrismBotRAG : null;
+      let ragResult = null;
+      if (ragApi) {
+        for (const att of lastUserMsg?.attachments || []) {
+          if (att?.text) {
+            ragApi.indexDocument({
+              id: att.id || att.name || `att_${Date.now()}`,
+              title: att.name || 'Attached Document',
+              text: att.text,
+              sourceType: 'user_document',
+            });
+          }
+        }
+        const webChunks =
+          internetEnabled && webData
+            ? [
+                ...(webData.pageExcerpt
+                  ? [{ docId: 'web_page', title: webData.pageTitle || 'Visited Page', url: webData.visitedUrl || webData.pageUrl || '', text: webData.pageExcerpt }]
+                  : []),
+                ...(webData.results || []).slice(0, 3).map((r, i) => ({
+                  docId: `web_res_${i}`,
+                  title: r.title || r.url,
+                  url: r.url || '',
+                  text: r.snippet || '',
+                })),
+              ]
+            : [];
+        ragResult = ragApi.retrieve(contextBundle?.resolvedUserText || userText, {
+          topK: 4,
+          maxChars: 1400,
+          includeWebChunks: webChunks,
+        });
+        assistantMsg.prismbotRag = {
+          chunkCount: ragResult.chunks.length,
+          confidence: ragResult.confidence,
+          conflictCount: ragResult.conflicts.length,
+          sources: ragResult.sources,
+        };
+        if (ragResult.chunks.length > 0) {
+          logThought(
+            `• RAG: retrieved ${ragResult.chunks.length} chunk(s) (confidence=${ragResult.confidence}${ragResult.conflicts.length ? `, conflicts=${ragResult.conflicts.length}` : ''}).`
+          );
+        }
+      }
+
       const groundedSystemPrompt = buildGroundedSystemPrompt(
         runtime,
         prefs,
@@ -3263,7 +3308,8 @@
         sessionFacts,
         datasetExemplars,
         reasoningPlan,
-        contextBundle
+        contextBundle,
+        ragResult
       );
 
       if (runtime.webLlmEngine || (runtime.settings && runtime.settings.prismbotWebGpu === true && isDesktopWebGpuEligible())) {
@@ -3521,7 +3567,8 @@
     sessionFacts = [],
     datasetExemplars = [],
     reasoningPlan = null,
-    contextBundle = null
+    contextBundle = null,
+    ragResult = null
   ) {
     const parts = [
       'You are PrismBot 2.0, an independent, accurate, and helpful AI assistant built into PrismChat (separate from Gemini). Ground your answers in the provided tool results, file analyses, and web sources.',
@@ -3606,6 +3653,9 @@
         'Relevant Earlier Turns:\n' +
           contextBundle.retrievedMessages.map((m) => `- ${m.role}: ${m.text}`).join('\n')
       );
+    }
+    if (ragResult?.promptContext) {
+      parts.push(ragResult.promptContext);
     }
     if (reasoningPlan?.promptGuidance) {
       parts.push(reasoningPlan.promptGuidance);
@@ -4212,6 +4262,31 @@
       typeof window !== 'undefined' && window.PrismBotContext
         ? window.PrismBotContext.detectCorrection(text, hist, st)
         : { isCorrection: false, correctedFrom: '', correctedTo: '', raw: '' },
+    indexDocument: (doc, opts) =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.indexDocument(doc, opts)
+        : { indexedChunks: 0, docId: null },
+    indexKnowledgePack: (pack, opts) =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.indexKnowledgePack(pack, opts)
+        : { packId: null, documentCount: 0, indexedChunks: 0 },
+    loadKnowledgePackFromUrl: (url, opts) =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.loadKnowledgePackFromUrl(url, opts)
+        : Promise.resolve({ packId: null, documentCount: 0, indexedChunks: 0 }),
+    retrieveRag: (q, opts) =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.retrieve(q, opts)
+        : { chunks: [], sources: [], conflicts: [], confidence: 'low', uncertaintyNotice: '', promptContext: '' },
+    listRagSources: () =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.listIndexedSources()
+        : [],
+    clearRagIndex: () => {
+      if (typeof window !== 'undefined' && window.PrismBotRAG) {
+        window.PrismBotRAG.clearIndex();
+      }
+    },
     loadDatasetPack,
     getDatasetPackCount,
     createThinkTagParser,
