@@ -226,7 +226,6 @@
     authMode: null, // 'guest' | 'google' | 'apikey' | 'antigravity' | 'demo'
     isLocalApp: false,
     guestLive: false,
-    prismbotLive: false,
     antigravityStatus: null,
     unlockedPaidWeb: false,
     accessToken: null,
@@ -257,8 +256,9 @@
     settings: {
       systemPrompt: '',
       prismbotTraining: '',
+      prismbotThinkingMode: 'balanced',
       prismbotWebGpu: false,
-      prismbotWebGpuModel: 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC',
+      prismbotWebGpuModel: 'auto',
       temperature: 0.7,
       autoFallback: true,
     },
@@ -451,9 +451,13 @@
     settingsModal: $('settings-modal'),
     systemPromptInput: $('system-prompt-input'),
     prismbotTrainingInput: $('prismbot-training-input'),
+    prismbotThinkingMode: $('prismbot-thinking-mode'),
     prismbotServerStatus: $('prismbot-server-status'),
     prismbotMemoryList: $('prismbot-memory-list'),
     prismbotMemoryClearBtn: $('prismbot-memory-clear-btn'),
+    prismbotMemorySearch: $('prismbot-memory-search'),
+    prismbotMemoryAddInput: $('prismbot-memory-add-input'),
+    prismbotMemoryAddBtn: $('prismbot-memory-add-btn'),
     prismbotWebGpuGroup: $('prismbot-webgpu-group'),
     prismbotWebGpuCheckbox: $('prismbot-webgpu-checkbox'),
     prismbotWebGpuModel: $('prismbot-webgpu-model'),
@@ -461,6 +465,7 @@
     prismbotWebGpuProgressFill: $('prismbot-webgpu-progress-fill'),
     prismbotWebGpuStatusText: $('prismbot-webgpu-status-text'),
     prismbotWebGpuUnloadBtn: $('prismbot-webgpu-unload-btn'),
+    prismbotCapabilitySummary: $('prismbot-capability-summary'),
     temperatureRange: $('temperature-range'),
     temperatureValue: $('temperature-value'),
     temperatureBadge: $('temperature-badge'),
@@ -509,7 +514,6 @@
         const cfg = await res.json();
         state.isLocalApp = Boolean(cfg.localApp);
         state.guestLive = Boolean(cfg.guestLive);
-        state.prismbotLive = Boolean(cfg.prismbotLive);
         state.antigravityStatus = cfg.antigravity || null;
         if (cfg.googleClientId && !state.googleClientId) {
           state.googleClientId = cfg.googleClientId;
@@ -812,15 +816,42 @@
         renderPrismbotMemoryList();
       });
     }
+    if (els.prismbotMemorySearch) {
+      els.prismbotMemorySearch.addEventListener('input', () => {
+        renderPrismbotMemoryList();
+      });
+    }
+    if (els.prismbotMemoryAddBtn) {
+      els.prismbotMemoryAddBtn.addEventListener('click', () => {
+        const val = els.prismbotMemoryAddInput?.value?.trim();
+        if (!val) return;
+        window.PrismBot?.addMemory?.(val, { priority: 4 });
+        if (els.prismbotMemoryAddInput) els.prismbotMemoryAddInput.value = '';
+        renderPrismbotMemoryList();
+      });
+    }
     if (els.prismbotWebGpuUnloadBtn) {
       els.prismbotWebGpuUnloadBtn.addEventListener('click', async () => {
         await window.PrismBot?.unloadDesktopWebGpu?.();
         updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
-        showToast('Desktop WebGPU model unloaded');
+        showToast('Local browser model unloaded');
+      });
+    }
+    if (els.prismbotWebGpuModel) {
+      els.prismbotWebGpuModel.addEventListener('change', () => {
+        refreshPrismbotCapabilitySummary();
       });
     }
     window.addEventListener('prismbot:webgpu-progress', (ev) => {
       updatePrismbotWebGpuStatusUI(ev.detail);
+    });
+    window.addEventListener('prismbot:memory-ready', () => {
+      if (els.prismbotMemoryList) renderPrismbotMemoryList();
+    });
+    window.addEventListener('prismbot:memory-error', (ev) => {
+      const detail = ev.detail || {};
+      showToast(`Memory save failed (${detail.operation || 'storage'}): ${detail.message || 'storage unavailable'}`);
+      if (els.prismbotMemoryList) renderPrismbotMemoryList();
     });
 
     // Prism Dot drawer & actions
@@ -1953,17 +1984,30 @@
       // Strip huge base64 payloads from persisted history to avoid localStorage quota errors
       const compact = state.chats.map((chat) => ({
         ...chat,
-        messages: chat.messages.map((m) => ({
-          ...m,
-          attachments: m.attachments
-            ? m.attachments.map((a) => ({
-                name: a.name,
-                mimeType: a.mimeType,
-                // Keep small thumbnails only
-                previewUrl: a.previewUrl && a.previewUrl.length < 150000 ? a.previewUrl : '',
-              }))
-            : undefined,
-        })),
+        messages: chat.messages.map((m) => {
+          const isPrismbotMsg = m.model === 'prismbot' || Boolean(m.prismbotBrain);
+          const cleanText =
+            isPrismbotMsg && window.PrismBot?.sanitizePublicAnswer
+              ? window.PrismBot.sanitizePublicAnswer(m.text || '')
+              : m.text;
+          const entry = {
+            ...m,
+            text: cleanText,
+            attachments: m.attachments
+              ? m.attachments.map((a) => ({
+                  name: a.name,
+                  mimeType: a.mimeType,
+                  // Keep small thumbnails only
+                  previewUrl: a.previewUrl && a.previewUrl.length < 150000 ? a.previewUrl : '',
+                }))
+              : undefined,
+          };
+          if (isPrismbotMsg) {
+            delete entry.thought;
+            delete entry.prismbotReasoning;
+          }
+          return entry;
+        }),
       }));
       localStorage.setItem(getChatStorageKey(), JSON.stringify(compact));
     } catch {
@@ -2007,6 +2051,9 @@
 
   function deleteChat(chatId) {
     state.chats = state.chats.filter((c) => c.id !== chatId);
+    if (window.PrismBotRAG?.clearChatDocuments) {
+      window.PrismBotRAG.clearChatDocuments(chatId);
+    }
     if (state.activeChatId === chatId) {
       state.activeChatId = null;
     }
@@ -2255,7 +2302,12 @@
       copyBtn.className = 'msg-action-btn';
       copyBtn.textContent = 'Copy';
       copyBtn.addEventListener('click', () => {
-        navigator.clipboard.writeText(msg.text || '');
+        const isPrismbotMsg = msg.model === 'prismbot' || Boolean(msg.prismbotBrain);
+        const textToCopy =
+          isPrismbotMsg && window.PrismBot?.sanitizePublicAnswer
+            ? window.PrismBot.sanitizePublicAnswer(msg.text || '')
+            : (msg.text || '');
+        navigator.clipboard.writeText(textToCopy);
         showToast('Copied to clipboard');
       });
 
@@ -2872,22 +2924,10 @@
         assistantMsg,
         signal: state.abortController.signal,
         runtime: {
-          authMode: state.authMode,
-          guestLive: state.guestLive,
-          apiKey: state.apiKey,
-          accessToken: state.accessToken,
-          gcpProjectId: state.gcpProjectId,
-          openaiProvider: state.openaiProvider,
-          openaiBaseUrl: state.openaiBaseUrl,
-          openaiApiKey: state.openaiApiKey,
           useSearchGrounding: state.useSearchGrounding,
           showThinking: state.showThinking,
           settings: state.settings,
           dotMemory: state.dot.memory,
-          OPENAI_PROVIDERS,
-          GEMINI_API_BASE,
-          buildGeminiRequest,
-          buildEffectiveSystemPrompt,
           appendThoughtChunk,
           markThinkingDone,
           updateStreamingMessageDOM,
@@ -3615,33 +3655,124 @@
 
   function renderPrismbotMemoryList() {
     if (!els.prismbotMemoryList) return;
-    const facts = window.PrismBot?.getLearnedFacts?.() || [];
+    const filter = els.prismbotMemorySearch?.value?.trim() || '';
+    const memories = window.PrismBot?.getMemories?.({ filter }) || [];
+    const persistStatus = window.PrismBotMemory?.getPersistenceStatus?.();
     els.prismbotMemoryList.innerHTML = '';
-    if (facts.length === 0) {
+    if (persistStatus?.lastError) {
+      const errBanner = document.createElement('div');
+      errBanner.className = 'form-hint';
+      errBanner.style.color = '#ef4444';
+      errBanner.style.marginBottom = '6px';
+      errBanner.textContent = `Storage error (${persistStatus.lastError.operation}): ${persistStatus.lastError.message}`;
+      els.prismbotMemoryList.appendChild(errBanner);
+    }
+    if (memories.length === 0) {
       const empty = document.createElement('small');
       empty.className = 'form-hint';
-      empty.textContent = 'No learned facts yet. Say "remember that ..." in PrismBot chat.';
+      empty.textContent = filter
+        ? 'No memories match your filter.'
+        : 'No learned facts yet. Say "remember that ..." in PrismBot chat or add one above.';
       els.prismbotMemoryList.appendChild(empty);
       return;
     }
-    facts.forEach((fact, idx) => {
+    memories.forEach((mem, idx) => {
       const row = document.createElement('div');
       row.className = 'prismbot-memory-item';
       const txt = document.createElement('span');
-      txt.textContent = fact;
+      txt.textContent = mem.text;
+      txt.style.flex = '1';
+
+      const actions = document.createElement('div');
+      actions.style.display = 'flex';
+      actions.style.gap = '4px';
+      actions.style.alignItems = 'center';
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'prismbot-memory-del';
+      pinBtn.title = mem.pinned ? 'Unpin memory' : 'Pin high-priority memory';
+      pinBtn.textContent = mem.pinned ? '★' : '☆';
+      pinBtn.addEventListener('click', () => {
+        window.PrismBot?.updateMemory?.(mem.id, { pinned: !mem.pinned, priority: !mem.pinned ? 5 : 3 });
+        renderPrismbotMemoryList();
+      });
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'prismbot-memory-del';
+      editBtn.title = 'Edit memory';
+      editBtn.textContent = '✎';
+      editBtn.addEventListener('click', () => {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = mem.text;
+        input.style.flex = '1';
+        input.style.padding = '3px 6px';
+        input.style.fontSize = '12px';
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'btn-secondary';
+        saveBtn.textContent = 'Save';
+        saveBtn.style.padding = '2px 8px';
+        saveBtn.style.fontSize = '11px';
+        saveBtn.addEventListener('click', () => {
+          const updated = input.value.trim();
+          if (updated) window.PrismBot?.updateMemory?.(mem.id, { text: updated });
+          renderPrismbotMemoryList();
+        });
+        row.innerHTML = '';
+        row.appendChild(input);
+        row.appendChild(saveBtn);
+        input.focus();
+      });
+
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'prismbot-memory-del';
       delBtn.title = 'Remove fact';
       delBtn.textContent = '✕';
       delBtn.addEventListener('click', () => {
-        window.PrismBot?.deleteLearnedFact?.(idx);
+        if (window.PrismBot?.deleteMemory && mem.id) {
+          window.PrismBot.deleteMemory(mem.id);
+        } else {
+          window.PrismBot?.deleteLearnedFact?.(idx);
+        }
         renderPrismbotMemoryList();
       });
+
+      actions.appendChild(pinBtn);
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
       row.appendChild(txt);
-      row.appendChild(delBtn);
+      row.appendChild(actions);
       els.prismbotMemoryList.appendChild(row);
     });
+  }
+
+  async function refreshPrismbotCapabilitySummary() {
+    if (!els.prismbotCapabilitySummary || !window.PrismBotInference?.detectDeviceCapabilities) return;
+    els.prismbotCapabilitySummary.textContent = 'Probing local runtime capabilities...';
+    try {
+      const caps = await window.PrismBotInference.detectDeviceCapabilities();
+      const selectedId = els.prismbotWebGpuModel?.value || state.settings.prismbotWebGpuModel || 'auto';
+      const chosen = window.PrismBotInference.selectBestModel(caps, {
+        preferredModel: selectedId,
+        taskType: 'general',
+        allowWasm: true,
+      });
+      const runtimes = [];
+      if (caps.hasWebGpu) runtimes.push(`WebGPU${caps.hasF16 ? ' (f16)' : ''}`);
+      if (caps.hasWasm) runtimes.push('WASM');
+      const runtimeLabel = runtimes.length ? runtimes.join(' + ') : 'None';
+      const storageLabel = caps.storageEstimated ? `${caps.availableStorageMB} MB free` : 'storage unestimated';
+      const sizeLabel = chosen?.downloadMB
+        ? `Est. download: ~${chosen.downloadMB >= 1000 ? `${(chosen.downloadMB / 1000).toFixed(2)} GB` : `${chosen.downloadMB} MB`} (${chosen.id})`
+        : 'No compatible runtime';
+      els.prismbotCapabilitySummary.textContent = `Runtimes: ${runtimeLabel} · ${storageLabel} · ${sizeLabel}`;
+    } catch {
+      els.prismbotCapabilitySummary.textContent = '';
+    }
   }
 
   function updatePrismbotWebGpuStatusUI(status) {
@@ -3667,25 +3798,29 @@
     if (els.prismbotTrainingInput) {
       els.prismbotTrainingInput.value = state.settings.prismbotTraining || '';
     }
+    if (els.prismbotThinkingMode) {
+      els.prismbotThinkingMode.value = state.settings.prismbotThinkingMode || 'balanced';
+    }
     if (els.prismbotServerStatus) {
-      els.prismbotServerStatus.className = `prismbot-status-pill${state.prismbotLive ? ' live' : ''}`;
-      els.prismbotServerStatus.textContent = state.prismbotLive
-        ? '● PrismBot Server Open-Weights: Active'
-        : '○ PrismBot Server Open-Weights: Built-in Fallback';
+      els.prismbotServerStatus.textContent = 'PrismBot runs on this device.';
     }
     renderPrismbotMemoryList();
-    const webGpuEligible = Boolean(window.PrismBot?.isDesktopWebGpuEligible?.());
+    const localEligible = Boolean(
+      window.PrismBot?.isLocalInferenceEligible?.() ??
+      (window.PrismBot?.isDesktopWebGpuEligible?.() || typeof WebAssembly === 'object')
+    );
     if (els.prismbotWebGpuGroup) {
-      els.prismbotWebGpuGroup.classList.toggle('hidden', !webGpuEligible);
+      els.prismbotWebGpuGroup.classList.toggle('hidden', !localEligible);
     }
     if (els.prismbotWebGpuCheckbox) {
-      els.prismbotWebGpuCheckbox.checked = webGpuEligible && state.settings.prismbotWebGpu === true;
+      els.prismbotWebGpuCheckbox.checked = localEligible && state.settings.prismbotWebGpu === true;
     }
     if (els.prismbotWebGpuModel) {
-      els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC';
+      els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'auto';
     }
-    if (webGpuEligible) {
+    if (localEligible) {
       updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
+      refreshPrismbotCapabilitySummary();
     }
     const tempVal = state.settings.temperature ?? 0.7;
     els.temperatureRange.value = String(tempVal);
@@ -3713,13 +3848,19 @@
     if (els.prismbotTrainingInput) {
       state.settings.prismbotTraining = els.prismbotTrainingInput.value;
     }
-    const webGpuEligible = Boolean(window.PrismBot?.isDesktopWebGpuEligible?.());
+    if (els.prismbotThinkingMode) {
+      state.settings.prismbotThinkingMode = els.prismbotThinkingMode.value || 'balanced';
+    }
+    const localEligible = Boolean(
+      window.PrismBot?.isLocalInferenceEligible?.() ??
+      (window.PrismBot?.isDesktopWebGpuEligible?.() || typeof WebAssembly === 'object')
+    );
     if (els.prismbotWebGpuCheckbox) {
-      state.settings.prismbotWebGpu = webGpuEligible && els.prismbotWebGpuCheckbox.checked;
+      state.settings.prismbotWebGpu = localEligible && els.prismbotWebGpuCheckbox.checked;
     }
     if (els.prismbotWebGpuModel) {
       state.settings.prismbotWebGpuModel =
-        els.prismbotWebGpuModel.value || 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC';
+        els.prismbotWebGpuModel.value || 'auto';
     }
     state.settings.temperature = parseFloat(els.temperatureRange.value) || 0.7;
     state.settings.autoFallback = els.settingsAutoFallback.checked;

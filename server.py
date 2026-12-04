@@ -48,6 +48,13 @@ LOCAL_BUNDLE_FILES = [
     "styles.css",
     "pet.js",
     "pet-agent.js",
+    "prismbot-memory.js",
+    "prismbot-rag.js",
+    "prismbot-context.js",
+    "prismbot-router.js",
+    "prismbot-reasoning.js",
+    "prismbot-tools.js",
+    "prismbot-inference.js",
     "prismbot.js",
     "app.js",
     "launch-local.bat",
@@ -564,7 +571,7 @@ def build_local_app_zip(root_dir=ROOT_DIR):
 class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         if urllib.parse.urlsplit(self.path).path not in {
-            "/", "/index.html", "/app.js", "/styles.css", "/pet.js", "/pet-agent.js", "/prismbot.js", "/prismbot-dataset-pack.json"
+            "/", "/index.html", "/app.js", "/styles.css", "/pet.js", "/pet-agent.js", "/prismbot-memory.js", "/prismbot-rag.js", "/prismbot-context.js", "/prismbot-router.js", "/prismbot-reasoning.js", "/prismbot-tools.js", "/prismbot-inference.js", "/prismbot.js", "/prismbot-dataset-pack.json"
         }:
             self.send_error(404)
             return None

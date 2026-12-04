@@ -127,7 +127,7 @@
     return res;
   }
 
-  function evaluateMathExpression(expr) {
+  function evaluateMathExpressionDetailed(expr) {
     const cleaned = String(expr || '').replace(/,/g, (m, offset, str) => {
       // Preserve commas used as function argument separators; strip thousands separators like 1,000
       const prev = str[offset - 1];
@@ -135,8 +135,9 @@
       if (/\d/.test(prev) && /^\d{3}(?!\d)/.test(next)) return '';
       return ',';
     }).trim();
-    if (!cleaned || cleaned.length > 220) return null;
-    if (!/^[a-zA-Z0-9+\-*/%^!(),.\s]+$/.test(cleaned)) return null;
+    const syntaxErr = { ok: false, domainError: false, error: 'Invalid syntax' };
+    if (!cleaned || cleaned.length > 220) return syntaxErr;
+    if (!/^[a-zA-Z0-9+\-*/%^!(),.\s]+$/.test(cleaned)) return syntaxErr;
 
     const rawTokens = [];
     let i = 0;
@@ -150,7 +151,7 @@
         let numStr = '';
         while (i < cleaned.length && /[0-9.]/.test(cleaned[i])) numStr += cleaned[i++];
         const val = Number(numStr);
-        if (!Number.isFinite(val)) return null;
+        if (!Number.isFinite(val)) return syntaxErr;
         rawTokens.push({ type: 'num', value: val });
         continue;
       }
@@ -163,7 +164,7 @@
         } else if (Object.hasOwn(MATH_FUNCS, lower)) {
           rawTokens.push({ type: 'fn', value: lower });
         } else {
-          return null;
+          return syntaxErr;
         }
         continue;
       }
@@ -172,9 +173,9 @@
         i++;
         continue;
       }
-      return null;
+      return syntaxErr;
     }
-    if (!rawTokens.length) return null;
+    if (!rawTokens.length) return syntaxErr;
 
     // Insert implicit multiplication: 2(3+4), (2)(3), 3pi, 2sqrt(9), 3!(2)
     const tokens = [];
@@ -211,29 +212,28 @@
     }
 
     function parseTerm() {
-      let left = parsePower();
+      let left = parseUnary();
       while (peek()?.type === 'op' && (peek().value === '*' || peek().value === '/' || peek().value === '%')) {
         const op = consume().value;
-        const right = parsePower();
+        const right = parseUnary();
         if (op === '*') left *= right;
         else if (op === '/') {
-          if (right === 0) throw new Error('Division by zero');
+          if (right === 0) {
+            const err = new Error('Division by zero is undefined.');
+            err.domainError = true;
+            throw err;
+          }
           left /= right;
         } else {
-          if (right === 0) throw new Error('Modulo by zero');
+          if (right === 0) {
+            const err = new Error('Modulo by zero is undefined.');
+            err.domainError = true;
+            throw err;
+          }
           left %= right;
         }
       }
       return left;
-    }
-
-    function parsePower() {
-      const base = parseUnary();
-      if (peek()?.type === 'op' && peek().value === '^') {
-        consume();
-        return Math.pow(base, parsePower());
-      }
-      return base;
     }
 
     function parseUnary() {
@@ -242,7 +242,16 @@
         const val = parseUnary();
         return op === '-' ? -val : val;
       }
-      return parsePostfix();
+      return parsePower();
+    }
+
+    function parsePower() {
+      const base = parsePostfix();
+      if (peek()?.type === 'op' && peek().value === '^') {
+        consume();
+        return Math.pow(base, parseUnary());
+      }
+      return base;
     }
 
     function parsePostfix() {
@@ -278,6 +287,21 @@
         consume();
         if (spec.arity === -1 && args.length < 1) throw new Error('Expected at least 1 arg');
         if (spec.arity >= 0 && args.length !== spec.arity) throw new Error('Wrong arg count');
+        if (fnName === 'sqrt' && args[0] < 0) {
+          const err = new Error(`Real-domain error: sqrt(${args[0]}) is not a real number.`);
+          err.domainError = true;
+          throw err;
+        }
+        if ((fnName === 'log' || fnName === 'log2' || fnName === 'ln') && args[0] <= 0) {
+          const err = new Error(`Real-domain error: ${fnName}(${args[0]}) requires a positive argument.`);
+          err.domainError = true;
+          throw err;
+        }
+        if ((fnName === 'asin' || fnName === 'acos') && (args[0] < -1 || args[0] > 1)) {
+          const err = new Error(`Real-domain error: ${fnName}(${args[0]}) requires an argument in [-1, 1].`);
+          err.domainError = true;
+          throw err;
+        }
         return spec.fn(...args);
       }
       if (tok.type === 'op' && tok.value === '(') {
@@ -292,11 +316,23 @@
 
     try {
       const res = parseExpr();
-      if (pos !== tokens.length || !Number.isFinite(res)) return null;
-      return Math.round(res * 1e10) / 1e10;
-    } catch {
-      return null;
+      if (pos !== tokens.length) return { ok: false, domainError: false, error: 'Invalid syntax' };
+      if (!Number.isFinite(res)) {
+        return { ok: false, domainError: true, error: 'Result is undefined or out of finite numeric range.' };
+      }
+      return { ok: true, value: Math.round(res * 1e10) / 1e10 };
+    } catch (err) {
+      return {
+        ok: false,
+        domainError: Boolean(err?.domainError),
+        error: err?.message || 'Evaluation failed',
+      };
     }
+  }
+
+  function evaluateMathExpression(expr) {
+    const res = evaluateMathExpressionDetailed(expr);
+    return res.ok ? res.value : null;
   }
 
   function maskNonMathTokens(text) {
@@ -307,11 +343,14 @@
       .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, (m) => ' '.repeat(m.length));
   }
 
-  function extractMathExpressions(text) {
+  function extractMathExpressions(text, { includeDomainErrors = false } = {}) {
     const masked = maskNonMathTokens(text);
-    const fnPattern = '(?:sqrt|cbrt|asin|acos|atan|sin|cos|tan|abs|round|floor|ceil|log2|log|ln|exp|pow|min|max|pi|tau|phi|e)';
+    const fnNames = 'sqrt|cbrt|asin|acos|atan|sin|cos|tan|abs|round|floor|ceil|log2|log|ln|exp|pow|min|max';
+    const constNames = 'pi|tau|phi';
+    const fnPattern = `(?:${fnNames}|${constNames}|e)`;
+    const exprBody = `(?:\\s*(?:\\d*(?:${constNames})\\b|\\d+e(?![a-zA-Z])|\\b(?:${fnNames}|${constNames}|e)\\b|[0-9+\\-*/%^!(),.]))*`;
     const exprRegex = new RegExp(
-      `(?:${fnPattern}\\s*\\([^()]+(?:\\([^()]*\\)[^()]*)*\\)|[0-9(+-])(?:[0-9a-zA-Z+\\-*/%^!(),.\\s])*`,
+      `(?:\\b(?:${fnNames})\\s*\\([^()]+(?:\\([^()]*\\)[^()]*)*\\)|[0-9(+-])${exprBody}`,
       'gi'
     );
     const matches = masked.match(exprRegex) || [];
@@ -323,9 +362,11 @@
       if (!hasOpOrFn) continue;
       // Avoid plain hyphenated words or single negative numbers without operators
       if (/^-\d+(?:\.\d+)?$/.test(cand)) continue;
-      const val = evaluateMathExpression(cand);
-      if (val !== null) {
-        results.push({ expr: cand, value: val });
+      const res = evaluateMathExpressionDetailed(cand);
+      if (res.ok) {
+        results.push({ expr: cand, value: res.value });
+      } else if (includeDomainErrors && res.domainError) {
+        results.push({ expr: cand, domainError: true, error: res.error });
       }
     }
     return results;
@@ -574,7 +615,7 @@
     return '';
   }
 
-  function convertSingleUnit(val, fromRaw, toRaw) {
+  function convertSingleUnitDetailed(val, fromRaw, toRaw) {
     const fTemp = normalizeTempUnit(fromRaw);
     const tTemp = normalizeTempUnit(toRaw);
     if (fTemp && tTemp) {
@@ -585,15 +626,29 @@
       if (tTemp === 'f') out = (cVal * 9) / 5 + 32;
       else if (tTemp === 'k') out = cVal + 273.15;
       const lbl = { c: '°C', f: '°F', k: 'K' };
-      return `${val} ${lbl[fTemp]} = ${Math.round(out * 10000) / 10000} ${lbl[tTemp]}`;
+      return { ok: true, formatted: `${val} ${lbl[fTemp]} = ${Math.round(out * 10000) / 10000} ${lbl[tTemp]}` };
     }
     const fSpec = UNIT_REGISTRY[fromRaw.toLowerCase()];
     const tSpec = UNIT_REGISTRY[toRaw.toLowerCase()];
-    if (fSpec && tSpec && fSpec.dim === tSpec.dim) {
-      const out = (val * fSpec.factor) / tSpec.factor;
-      return `${val} ${fSpec.label} = ${Math.round(out * 10000) / 10000} ${tSpec.label}`;
+    const fDim = fTemp ? 'temperature' : fSpec?.dim || null;
+    const tDim = tTemp ? 'temperature' : tSpec?.dim || null;
+    if (fDim && tDim) {
+      if (fDim === tDim && fSpec && tSpec) {
+        const out = (val * fSpec.factor) / tSpec.factor;
+        return { ok: true, formatted: `${val} ${fSpec.label} = ${Math.round(out * 10000) / 10000} ${tSpec.label}` };
+      }
+      return {
+        ok: false,
+        incompatible: true,
+        error: `Incompatible units: cannot convert ${fDim} (${fromRaw}) to ${tDim} (${toRaw}).`,
+      };
     }
-    return null;
+    return { ok: false, incompatible: false, error: null };
+  }
+
+  function convertSingleUnit(val, fromRaw, toRaw) {
+    const res = convertSingleUnitDetailed(val, fromRaw, toRaw);
+    return res.ok ? res.formatted : null;
   }
 
   // -------------------- Number Theory & Base Conversions --------------------
@@ -794,90 +849,6 @@
       }
     }
 
-    // 4. Cognitive Reflection & Classic Word-Problem Solvers
-    // Bat & Ball (Sum + Difference): "total $1.10 ... $1.00 more than"
-    const batM = text.match(/\$?(\d+(?:\.\d+)?)\s+in\s+total[\s\S]{0,80}?\$?(\d+(?:\.\d+)?)\s+more\s+than/i);
-    if (batM) {
-      const total = Number(batM[1]);
-      const diff = Number(batM[2]);
-      if (Number.isFinite(total) && Number.isFinite(diff) && total >= diff) {
-        const smaller = Math.round(((total - diff) / 2) * 10000) / 10000;
-        const larger = Math.round((smaller + diff) * 10000) / 10000;
-        const fmt = (v) => (text.includes('$') ? `$${v.toFixed(2)}` : String(v));
-        notes.push({
-          tool: 'Word-Problem Solver',
-          result: `Smaller item = ${fmt(smaller)}, larger item = ${fmt(larger)} (check: ${fmt(smaller)} + ${fmt(larger)} = ${fmt(total)}, difference = ${fmt(diff)}).`,
-        });
-      }
-    }
-
-    // Doubling backwards (Lily Pad): "doubles ... 48 days ... half"
-    const lilyM = text.match(/\bdoubles\b[\s\S]{0,80}?\b(\d+)\s+days\b[\s\S]{0,80}?\bhalf\b/i);
-    if (lilyM) {
-      const days = Number(lilyM[1]);
-      if (days >= 2) {
-        notes.push({
-          tool: 'Logic Reasoning',
-          result: `${days - 1} days — since it doubles every day, it was half full one day before day ${days}.`,
-        });
-      }
-    }
-
-    // Parallel Rate (Machines & Widgets): "5 machines 5 minutes to make 5 widgets ... 100 machines ... 100 widgets"
-    const rateM = text.match(/\b(\d+)\s+machines?\s+(\d+)\s+(minutes?|hours?|seconds?)\s+(?:to\s+make\s+)?(\d+)\s+\w+[\s\S]{0,80}?\b(\d+)\s+machines?\s+(?:to\s+make\s+)?(\d+)\s+\w+/i);
-    if (rateM) {
-      const m1 = Number(rateM[1]);
-      const t1 = Number(rateM[2]);
-      const unit = rateM[3];
-      const w1 = Number(rateM[4]);
-      const m2 = Number(rateM[5]);
-      const w2 = Number(rateM[6]);
-      if (m1 > 0 && t1 > 0 && w1 > 0 && m2 > 0) {
-        const timeNeeded = Math.round(((w2 / m2) * (m1 * t1 / w1)) * 10000) / 10000;
-        notes.push({
-          tool: 'Rate Reasoning',
-          result: `${timeNeeded} ${unit} (each machine makes 1 item in ${(m1 * t1) / w1} ${unit}, working in parallel).`,
-        });
-      }
-    }
-
-    // Race overtaking: "overtake the person in 2nd place"
-    const raceM = text.match(/\b(?:overtake|pass)\s+(?:the\s+person\s+in\s+)?(\d+)(?:st|nd|rd|th)\s+place\b/i);
-    if (raceM) {
-      const pos = Number(raceM[1]);
-      const suf = pos === 1 ? 'st' : pos === 2 ? 'nd' : pos === 3 ? 'rd' : 'th';
-      notes.push({
-        tool: 'Logic Reasoning',
-        result: `You are in ${pos}${suf} place — you took the spot of the person you passed (you did not pass 1st place).`,
-      });
-    }
-
-    // Equal weight trick: "pound of feathers or a pound of bricks"
-    const weightM = text.match(/\b(?:heavier|weighs?\s+more)\b[\s\S]{0,40}?\b(?:a|1|one)\s+(pound|lb|kilogram|kg|ton|ounce|oz)\s+of\s+([a-z]+)\s+or\s+(?:a|1|one)\s+\1\s+of\s+([a-z]+)/i);
-    if (weightM) {
-      notes.push({
-        tool: 'Logic Reasoning',
-        result: `They weigh the exact same (1 ${weightM[1]} = 1 ${weightM[1]}). ${weightM[2]} just takes up more volume because it is less dense than ${weightM[3]}.`,
-      });
-    }
-
-    // Parallel drying: "dry 3 shirts ... 3 hours ... 6 shirts"
-    const dryM = text.match(/\bdry\s+(\d+)\s+\w+[\s\S]{0,40}?\b(\d+)\s+(hours?|minutes?)[\s\S]{0,60}?\b(\d+)\s+\w+/i);
-    if (dryM) {
-      notes.push({
-        tool: 'Logic Reasoning',
-        result: `${dryM[2]} ${dryM[3]} — drying happens simultaneously in parallel, not sequentially.`,
-      });
-    }
-
-    // Monty Hall
-    if (/\bmonty\s+hall\b/i.test(text)) {
-      notes.push({
-        tool: 'Probability',
-        result: 'Always switch — switching wins 2/3 (66.7%) of the time, while staying wins only 1/3 (33.3%).',
-      });
-    }
-
     return notes;
   }
 
@@ -1009,16 +980,19 @@
       notes.push({ tool: 'Algebra Solver', result: `${eqRes.solution} (${eqRes.steps})` });
     }
 
-    // 3. Universal Unit Converter (supports multiple conversions in one prompt)
+    // 3. Universal Unit Converter (supports multiple conversions and incompatible unit errors)
     const convMatches = text.matchAll(/(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z/]+)\s+(?:to|in|into|as)\s+°?\s*([a-zA-Z/]+)/gi);
     const seenConv = new Set();
     for (const cm of convMatches) {
       const val = Number(cm[1]);
       if (!Number.isFinite(val)) continue;
-      const converted = convertSingleUnit(val, cm[2], cm[3]);
-      if (converted && !seenConv.has(converted)) {
-        seenConv.add(converted);
-        notes.push({ tool: 'Unit Converter', result: converted });
+      const convRes = convertSingleUnitDetailed(val, cm[2], cm[3]);
+      if (convRes.ok && !seenConv.has(convRes.formatted)) {
+        seenConv.add(convRes.formatted);
+        notes.push({ tool: 'Unit Converter', result: convRes.formatted });
+      } else if (convRes.incompatible && !seenConv.has(convRes.error)) {
+        seenConv.add(convRes.error);
+        notes.push({ tool: 'Unit Converter', result: convRes.error });
       }
     }
 
@@ -1212,8 +1186,8 @@
       notes.push({ tool: 'Base Converter', result: `${binToDecM[1]}₂ = ${parseInt(binToDecM[1], 2)}` });
     }
 
-    // 6. Statistics
-    if (/\b(average|mean|median|sum|min|max|stats|statistics|std|standard deviation)\b/i.test(text)) {
+    // 6. Statistics, Probability & Geometry
+    if (/\b(average|mean|median|mode|variance|sum|min|max|stats|statistics|std|standard deviation)\b/i.test(text)) {
       const nums = (maskNonMathTokens(text).match(/-?\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
       if (nums.length >= 2) {
         const sorted = [...nums].sort((a, b) => a - b);
@@ -1221,19 +1195,98 @@
         const mean = sum / nums.length;
         const mid = Math.floor(sorted.length / 2);
         const median = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-        const std = Math.sqrt(nums.reduce((acc, n) => acc + Math.pow(n - mean, 2), 0) / nums.length);
+        const sqDiff = nums.reduce((acc, n) => acc + Math.pow(n - mean, 2), 0);
+        const popStd = Math.sqrt(sqDiff / nums.length);
+        const sampleStd = nums.length > 1 ? Math.sqrt(sqDiff / (nums.length - 1)) : 0;
+        const round4 = (n) => Math.round(n * 1e4) / 1e4;
         notes.push({
           tool: 'Statistics',
-          result: `count=${nums.length}, sum=${Math.round(sum * 1e4) / 1e4}, mean=${Math.round(mean * 1e4) / 1e4}, median=${Math.round(median * 1e4) / 1e4}, min=${sorted[0]}, max=${sorted[sorted.length - 1]}, std=${Math.round(std * 1e4) / 1e4}`,
+          result: `count=${nums.length}, sum=${round4(sum)}, mean=${round4(mean)}, median=${round4(median)}, min=${sorted[0]}, max=${sorted[sorted.length - 1]}, pop_std=${round4(popStd)}, sample_std=${round4(sampleStd)} (Assumptions: exact input values; both population ÷N and sample ÷(N-1) spread reported)`,
+        });
+      }
+    }
+
+    const combM =
+      text.match(/\b(?:C\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)|(-?\d+)\s+choose\s+(-?\d+))/i) ||
+      text.match(/\bcombinations?\s+(?:of\s+)?(-?\d+)\s+(?:choose|take)\s+(-?\d+)/i);
+    if (combM) {
+      const n = Number(combM[1] ?? combM[3]);
+      const k = Number(combM[2] ?? combM[4]);
+      if (!Number.isInteger(n) || !Number.isInteger(k) || n < 0 || k < 0 || k > n) {
+        notes.push({ tool: 'Combinatorics', result: `Domain error: C(${n}, ${k}) requires integers with 0 ≤ k ≤ n.` });
+      } else {
+        const kEff = Math.min(k, n - k);
+        let res = 1;
+        for (let i = 1; i <= kEff; i++) res = (res * (n - kEff + i)) / i;
+        notes.push({ tool: 'Combinatorics', result: `C(${n}, ${k}) = ${Math.round(res)} (Assumptions: unordered combinations without replacement)` });
+      }
+    }
+
+    const permM =
+      text.match(/\bP\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/) ||
+      text.match(/\bpermutations?\s+(?:of\s+)?(-?\d+)\s+(?:take|choose|pick)\s+(-?\d+)/i);
+    if (permM) {
+      const n = Number(permM[1]);
+      const k = Number(permM[2]);
+      if (!Number.isInteger(n) || !Number.isInteger(k) || n < 0 || k < 0 || k > n) {
+        notes.push({ tool: 'Combinatorics', result: `Domain error: P(${n}, ${k}) requires integers with 0 ≤ k ≤ n.` });
+      } else {
+        let res = 1;
+        for (let i = 0; i < k; i++) res *= (n - i);
+        notes.push({ tool: 'Combinatorics', result: `P(${n}, ${k}) = ${res} (Assumptions: ordered permutations without replacement)` });
+      }
+    }
+
+    const circleM = text.match(/\bcircle\b[\s\S]{0,40}?\b(radius|diameter)\s*(?:=|of|is)?\s*(-?\d+(?:\.\d+)?)/i);
+    if (circleM) {
+      const val = Number(circleM[2]);
+      if (val <= 0) {
+        notes.push({ tool: 'Geometry', result: 'Domain error: circle radius/diameter must be positive.' });
+      } else {
+        const r = circleM[1].toLowerCase() === 'diameter' ? val / 2 : val;
+        const round4 = (n) => Math.round(n * 1e4) / 1e4;
+        notes.push({
+          tool: 'Geometry',
+          result: `Circle (radius=${r}): area=${round4(Math.PI * r * r)}, circumference=${round4(2 * Math.PI * r)} (Assumptions: Euclidean plane geometry)`,
+        });
+      }
+    }
+
+    const rightTriM = text.match(/\bright\s+triangle\b[\s\S]{0,40}?(?:legs|sides)\s*(?:of|are|=)?\s*(\d+(?:\.\d+)?)\s*(?:and|,)\s*(\d+(?:\.\d+)?)/i);
+    if (rightTriM) {
+      const a = Number(rightTriM[1]);
+      const b = Number(rightTriM[2]);
+      const round4 = (n) => Math.round(n * 1e4) / 1e4;
+      notes.push({
+        tool: 'Geometry',
+        result: `Right triangle (legs ${a}, ${b}): hypotenuse=${round4(Math.hypot(a, b))}, area=${round4(0.5 * a * b)} (Assumptions: Euclidean right triangle; given sides are the two perpendicular legs)`,
+      });
+    }
+
+    const sphereM = text.match(/\bsphere\b[\s\S]{0,40}?\b(radius|diameter)\s*(?:=|of|is)?\s*(-?\d+(?:\.\d+)?)/i);
+    if (sphereM) {
+      const val = Number(sphereM[2]);
+      if (val <= 0) {
+        notes.push({ tool: 'Geometry', result: 'Domain error: sphere radius/diameter must be positive.' });
+      } else {
+        const r = sphereM[1].toLowerCase() === 'diameter' ? val / 2 : val;
+        const round4 = (n) => Math.round(n * 1e4) / 1e4;
+        notes.push({
+          tool: 'Geometry',
+          result: `Sphere (radius=${r}): volume=${round4((4 / 3) * Math.PI * r * r * r)}, surface_area=${round4(4 * Math.PI * r * r)} (Assumptions: Euclidean 3D geometry)`,
         });
       }
     }
 
     // 7. Full Math Expression Evaluator (only if not already solved as an equation)
     if (!eqRes) {
-      const mathHits = extractMathExpressions(text);
+      const mathHits = extractMathExpressions(text, { includeDomainErrors: true });
       for (const mh of mathHits.slice(0, 2)) {
-        notes.push({ tool: 'Calculator', result: `${mh.expr} = ${mh.value}` });
+        if (mh.domainError) {
+          notes.push({ tool: 'Math Domain Check', result: `${mh.expr} → ${mh.error}` });
+        } else {
+          notes.push({ tool: 'Calculator', result: `${mh.expr} = ${mh.value}` });
+        }
       }
     }
 
@@ -1241,7 +1294,14 @@
   }
 
   // -------------------- In-Chat Learning, Session Memory & Rolling Summary --------------------
+  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined' && window.PrismBotMemory?.init) {
+    window.PrismBotMemory.init().catch(() => {});
+  }
+
   function loadLearnedFacts() {
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      return window.PrismBotMemory.getMemoryTexts();
+    }
     try {
       const raw = localStorage.getItem(LEARNED_STORAGE_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
@@ -1254,6 +1314,10 @@
   function saveLearnedFact(fact) {
     const clean = String(fact || '').trim();
     if (!clean) return;
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      window.PrismBotMemory.addMemory(clean);
+      return;
+    }
     const facts = loadLearnedFacts();
     if (!facts.includes(clean)) {
       facts.unshift(clean);
@@ -1266,6 +1330,9 @@
   }
 
   function deleteLearnedFact(index) {
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      return window.PrismBotMemory.deleteMemoryByIndex(index);
+    }
     const facts = loadLearnedFacts();
     if (index < 0 || index >= facts.length) return facts;
     facts.splice(index, 1);
@@ -1278,6 +1345,9 @@
   }
 
   function clearLearnedFacts() {
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      return window.PrismBotMemory.clearMemories();
+    }
     try {
       localStorage.removeItem(LEARNED_STORAGE_KEY);
     } catch {
@@ -1288,11 +1358,16 @@
 
   function extractSessionFacts(history = []) {
     const facts = [];
-    const seen = new Set();
-    const pushFact = (f) => {
+    const pushFact = (f, supersedePrefix = '') => {
       const clean = f.trim();
-      if (clean && !seen.has(clean.toLowerCase())) {
-        seen.add(clean.toLowerCase());
+      if (!clean) return;
+      if (supersedePrefix) {
+        const lp = supersedePrefix.toLowerCase();
+        for (let i = facts.length - 1; i >= 0; i--) {
+          if (facts[i].toLowerCase().startsWith(lp)) facts.splice(i, 1);
+        }
+      }
+      if (!facts.some((x) => x.toLowerCase() === clean.toLowerCase())) {
         facts.push(clean);
       }
     };
@@ -1304,7 +1379,7 @@
 
       const nameM = t.match(/\b(?:my name is|i'm called|call me)\s+([A-Z][a-zA-Z'-]{1,28}(?:\s+[A-Z][a-zA-Z'-]{1,28})?)/i);
       if (nameM && !/^(what|who|how|why|when)\b/i.test(nameM[1])) {
-        pushFact(`User's name is ${nameM[1].trim()}`);
+        pushFact(`User's name is ${nameM[1].trim()}`, "User's name is ");
       }
 
       const roleM = t.match(/\bi(?:'m|\s+am)\s+(?:a|an)\s+([a-zA-Z0-9 /+#-]{3,45}?)(?:[.,;!?]|$)/i);
@@ -1319,13 +1394,16 @@
 
       const projM = t.match(/\bi(?:'m|\s+am)\s+(?:working on|building)\s+([^.!?\n]{3,75})/i);
       if (projM) {
-        pushFact(`Current project: ${projM[1].trim()}`);
+        pushFact(`Current project: ${projM[1].trim()}`, 'Current project: ');
       }
     }
     return facts;
   }
 
   function updateRollingSummary(chat) {
+    if (typeof window !== 'undefined' && window.PrismBotContext) {
+      return window.PrismBotContext.updateIncrementalSummary(chat).summary;
+    }
     const msgs = Array.isArray(chat?.messages) ? chat.messages : [];
     if (msgs.length <= 12) return chat?.prismbotSummary || '';
     const older = msgs.slice(0, -8);
@@ -1382,6 +1460,16 @@
   }
 
   function findMatchingMemory(userText, prefs, dotMemory = [], sessionFacts = []) {
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      const extraCandidates = [
+        ...sessionFacts,
+        ...(prefs?.rawRules || []),
+        ...(Array.isArray(dotMemory) ? dotMemory.map((m) => m.text) : []),
+      ];
+      return window.PrismBotMemory
+        .retrieveRelevant(userText, { extraCandidates, topK: 5, maxChars: 600, minScore: 0.18 })
+        .map((m) => m.text);
+    }
     const qTokens = tokenizeKeywords(userText);
     const learned = loadLearnedFacts();
     const candidates = [
@@ -1490,6 +1578,74 @@
     }
     cells.push(cur.trim());
     return cells;
+  }
+
+  function parseCsvRecords(text, delim = ',', { maxRows = 2000, signal = null } = {}) {
+    const src = String(text || '');
+    const records = [];
+    let row = [];
+    let cur = '';
+    let inQuotes = false;
+    let truncated = false;
+    let cancelled = false;
+
+    const pushRow = () => {
+      row.push(cur.trim());
+      cur = '';
+      if (row.length === 1 && row[0] === '') {
+        row = [];
+        return false;
+      }
+      records.push(row);
+      row = [];
+      return true;
+    };
+
+    for (let i = 0; i < src.length; i++) {
+      if (signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+      const ch = src[i];
+      if (ch === '"') {
+        if (inQuotes && src[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delim && !inQuotes) {
+        row.push(cur.trim());
+        cur = '';
+      } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+        if (ch === '\r' && src[i + 1] === '\n') i++;
+        pushRow();
+        if (records.length - 1 >= maxRows && i < src.length - 1) {
+          // Check if remaining content is non-empty
+          if (src.slice(i + 1).trim().length > 0) {
+            truncated = true;
+            break;
+          }
+        }
+      } else {
+        cur += ch;
+      }
+    }
+
+    if (!cancelled && !truncated && (cur.length > 0 || row.length > 0)) {
+      pushRow();
+    }
+
+    if (records.length === 0) {
+      return { headers: [], rows: [], truncated: false, cancelled };
+    }
+    const headers = records[0];
+    let rows = records.slice(1);
+    if (rows.length > maxRows) {
+      rows = rows.slice(0, maxRows);
+      truncated = true;
+    }
+    return { headers, rows, truncated, cancelled };
   }
 
   function analyzeImageMeta(att) {
@@ -2265,12 +2421,13 @@
     return '';
   }
 
-  function analyzeCsvFile(name, text, userText, logThought) {
+  function analyzeCsvFile(name, text, userText, logThought, opts = {}) {
     const delim = name.endsWith('.tsv') ? '\t' : ',';
-    const rawLines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (rawLines.length === 0) return `📊 **${name}** is empty.`;
-    const headers = parseDelimitedRow(rawLines[0], delim);
-    const rows = rawLines.slice(1).map((l) => parseDelimitedRow(l, delim));
+    const maxRows = Number(opts.maxRows) > 0 ? Number(opts.maxRows) : 2000;
+    const parsedCsv = parseCsvRecords(text, delim, { maxRows, signal: opts.signal || null });
+    if (parsedCsv.cancelled) return '';
+    const { headers, rows, truncated } = parsedCsv;
+    if (headers.length === 0) return `📊 **${name}** is empty.`;
     const intent = analyzeUserIntent(userText, true);
 
     if (/\b(to json|convert.*json|as json)\b/i.test(userText)) {
@@ -2285,23 +2442,29 @@
     }
 
     const profile = profileTabularData(headers, rows);
+    const partialBanner = truncated
+      ? `⚠️ **Partial-file analysis:** inspected first ${rows.length} data row(s) (limit ${maxRows}) of a larger dataset.`
+      : '';
 
     if (intent.isChart) {
-      return recommendChartsForDataset(name, profile, userText, intent, logThought);
+      const rep = recommendChartsForDataset(name, profile, userText, intent, logThought);
+      return partialBanner ? `${partialBanner}\n\n${rep}` : rep;
     }
 
     if (intent.isInsights) {
-      return buildTabularInsightsReport(name, profile, logThought);
+      const rep = buildTabularInsightsReport(name, profile, logThought);
+      return partialBanner ? `${partialBanner}\n\n${rep}` : rep;
     }
 
     if (intent.isDataQA) {
       const qaAnswer = answerTabularQuestion(name, profile, headers, rows, userText);
-      if (qaAnswer) return qaAnswer;
+      if (qaAnswer) return partialBanner ? `${partialBanner}\n\n${qaAnswer}` : qaAnswer;
     }
 
     const qTokens = tokenizeKeywords(userText);
+    const indexedRows = rows.map((r, idx) => ({ rowNum: idx + 1, cells: r }));
     const matchedRows = qTokens.length
-      ? rows.filter((r) => scoreOverlap(qTokens, r.join(' ')) > 0).slice(0, 6)
+      ? indexedRows.filter((ir) => scoreOverlap(qTokens, ir.cells.join(' ')) > 0).slice(0, 6)
       : [];
 
     // Check for targeted top-N query
@@ -2311,36 +2474,41 @@
       const n = Math.min(10, Number(topM[1]));
       const targetCol = headers.findIndex((h) => h.toLowerCase().includes(topM[2].trim()));
       if (targetCol >= 0) {
-        const sortedRows = [...rows]
-          .filter((r) => parseNumericValue(r[targetCol]) !== null)
-          .sort((a, b) => parseNumericValue(b[targetCol]) - parseNumericValue(a[targetCol]))
+        const sortedRows = [...indexedRows]
+          .filter((ir) => parseNumericValue(ir.cells[targetCol]) !== null)
+          .sort((a, b) => parseNumericValue(b.cells[targetCol]) - parseNumericValue(a.cells[targetCol]))
           .slice(0, n);
         if (sortedRows.length > 0) {
           targetedInsight =
             `**Top ${sortedRows.length} by ${headers[targetCol]}:**\n` +
-            sortedRows.map((r, i) => `${i + 1}. ${headers.map((h, idx) => `${h}: \`${r[idx]}\``).join(' · ')}`).join('\n');
+            sortedRows.map((ir, i) => `${i + 1}. [Row ${ir.rowNum}] ${headers.map((h, idx) => `${h}: \`${ir.cells[idx] ?? ''}\``).join(' · ')}`).join('\n');
         }
       }
     }
 
-    const previewRows = (matchedRows.length ? matchedRows : rows.slice(0, 5)).map(
-      (r) => '| ' + headers.map((_, idx) => (r[idx] || '').replace(/\|/g, '\\|')).join(' | ') + ' |'
+    const displayItems = matchedRows.length ? matchedRows : indexedRows.slice(0, 5);
+    const previewRows = displayItems.map(
+      (ir) => `| Row ${ir.rowNum} | ` + headers.map((_, idx) => (ir.cells[idx] ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')).join(' | ') + ' |'
     );
     const table =
-      '| ' + headers.map((h) => h || 'Col').join(' | ') + ' |\n' +
-      '| ' + headers.map(() => '---').join(' | ') + ' |\n' +
+      '| Row | ' + headers.map((h) => h || 'Col').join(' | ') + ' |\n' +
+      '| --- | ' + headers.map(() => '---').join(' | ') + ' |\n' +
       previewRows.join('\n');
 
     const parts = [
-      `### 📊 ${name} (${rows.length} rows × ${headers.length} columns)`,
-      `**Schema:** ${profile.columns.map((c) => `\`${c.name}\` (*${c.type}*)`).join(' · ')}`,
+      `### 📊 ${name} (${rows.length}${truncated ? '+' : ''} rows × ${headers.length} columns)`,
+      `**Schema:** ${profile.columns.map((c) => `\`${c.name}\` (*${c.type}*, ${c.nonEmpty} non-blank, ${c.missing} blank)`).join(' · ')}`,
     ];
+    if (partialBanner) parts.unshift(partialBanner);
     if (targetedInsight) parts.push(targetedInsight);
     parts.push(matchedRows.length ? `**Matching Rows (${matchedRows.length}):**\n${table}` : `**Preview:**\n${table}`);
     if (profile.numericCols.length > 0) {
       parts.push(
         `**Numeric Column Stats:**\n` +
-          profile.numericCols.slice(0, 6).map((c) => `- **${c.name}**: sum=${c.stats.sum}, avg=${c.stats.mean}, median=${c.stats.median}, min=${c.stats.min}, max=${c.stats.max}`).join('\n')
+          profile.numericCols
+            .slice(0, 6)
+            .map((c) => `- **${c.name}**: sum=${c.stats.sum}, avg=${c.stats.mean}, median=${c.stats.median}, min=${c.stats.min}, max=${c.stats.max} (${c.nonEmpty} non-blank, ${c.missing} blank)`)
+            .join('\n')
       );
     }
     return parts.join('\n\n');
@@ -2527,18 +2695,43 @@
   }
 
   function analyzePdfFile(name, text) {
-    const pageMatches = text.match(/\/Type\s*\/Page\b/g);
-    const pageCount = pageMatches ? pageMatches.length : 0;
-    const literalRuns = (text.match(/\(([^()\\]{3,120})\)\s*Tj/g) || [])
-      .map((m) => m.replace(/^\(|\)\s*Tj$/g, ''))
-      .filter((s) => /[a-zA-Z]{2,}/.test(s))
-      .slice(0, 25);
+    const src = String(text || '');
+    const pageMarkers = [...src.matchAll(/\/Type\s*\/Page\b/g)].map((m) => m.index);
+    const pageCount = pageMarkers.length;
+    const findPageForOffset = (idx) => {
+      if (pageMarkers.length === 0) return 1;
+      let page = 1;
+      for (let i = 0; i < pageMarkers.length; i++) {
+        if (idx >= pageMarkers[i]) page = i + 1;
+      }
+      return page;
+    };
+
+    const runs = [];
+    for (const m of src.matchAll(/\(([^()\\]{2,180})\)\s*Tj/g)) {
+      const s = m[1].trim();
+      if (/[a-zA-Z0-9]{2,}/.test(s)) runs.push({ page: findPageForOffset(m.index), text: s });
+    }
+    for (const m of src.matchAll(/\[([^\]]{2,360})\]\s*TJ/g)) {
+      const inner = [...m[1].matchAll(/\(([^()\\]{1,120})\)/g)].map((p) => p[1]).join('');
+      if (/[a-zA-Z0-9]{2,}/.test(inner)) runs.push({ page: findPageForOffset(m.index), text: inner.trim() });
+    }
 
     let out = `### 📕 ${name} (PDF${pageCount ? `, ~${pageCount} page(s)` : ''})`;
-    if (literalRuns.length > 0) {
-      out += `\n\n**Extracted Text:**\n> ${literalRuns.join(' ').slice(0, 900)}`;
+    if (runs.length > 0) {
+      const byPage = new Map();
+      for (const r of runs.slice(0, 40)) {
+        if (!byPage.has(r.page)) byPage.set(r.page, []);
+        byPage.get(r.page).push(r.text);
+      }
+      const formatted = [...byPage.entries()]
+        .map(([p, arr]) => `[Page ${p}] ${arr.join(' ')}`)
+        .join('\n')
+        .slice(0, 1200);
+      out += `\n\n**Extracted Text (On-Device):**\n> ${formatted}`;
     } else {
-      out += '\n\nThis PDF uses compressed/binary streams or scanned pages. Copy-paste the text or attach a `.txt`/`.md`/`.csv` export for full local analysis.';
+      out +=
+        '\n\n**Unsupported / Scanned PDF (On-Device):** No extractable text operators found — this PDF appears to use scanned images or compressed binary streams. Copy-paste the text or attach a `.txt`/`.md`/`.csv` export for local analysis.';
     }
     return out;
   }
@@ -2579,6 +2772,13 @@
 
     const headings = lines.filter((l) => /^#{1,3}\s+/.test(l)).slice(0, 8);
     const qTokens = tokenizeKeywords(userText);
+    const matchedLines = qTokens.length
+      ? lines
+          .map((l, idx) => ({ num: idx + 1, text: l.trim(), sc: scoreOverlap(qTokens, l) }))
+          .filter((x) => x.text && x.sc > 0)
+          .sort((a, b) => b.sc - a.sc)
+          .slice(0, 4)
+      : [];
     const sentences = text.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/).filter((s) => s.length > 20);
     const ranked = sentences
       .map((s) => ({ s, sc: scoreOverlap(qTokens, s) }))
@@ -2590,11 +2790,14 @@
     if (headings.length > 0) {
       parts.push(`**Sections:** ${headings.map((h) => h.replace(/^#+\s*/, '')).join(' · ')}`);
     }
+    if (matchedLines.length > 0) {
+      parts.push(`**Matched Lines:**\n` + matchedLines.map((ml) => `- **L${ml.num}:** ${ml.text.slice(0, 220)}`).join('\n'));
+    }
     parts.push(`**Key Excerpt:**\n> ${(ranked.length ? ranked.join(' ') : text.slice(0, 600)).slice(0, 900)}`);
     return parts.join('\n\n');
   }
 
-  async function inspectAttachments(history, userText, logThought) {
+  async function inspectAttachments(history, userText, logThought, opts = {}) {
     let atts = [];
     for (let i = history.length - 1; i >= 0; i--) {
       const m = history[i];
@@ -2609,6 +2812,7 @@
 
     const reports = [];
     for (const att of atts) {
+      if (opts.signal?.aborted) break;
       if (!att) continue;
       const name = att.name || 'file';
       const lowerName = name.toLowerCase();
@@ -2634,14 +2838,17 @@
           att.mimeType === 'application/pdf' ||
           /wordprocessingml|spreadsheetml/i.test(att.mimeType || '')) {
         let serverParsed = null;
-        try {
-          const pResp = await fetch('/api/prismbot/parse-file', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, mimeType: att.mimeType || '', dataBase64: att.dataBase64 }),
-          });
-          if (pResp.ok) serverParsed = await pResp.json();
-        } catch {}
+        if (opts.allowServerParse === true) {
+          try {
+            const pResp = await fetch('/api/prismbot/parse-file', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name, mimeType: att.mimeType || '', dataBase64: att.dataBase64 }),
+              signal: opts.signal,
+            });
+            if (pResp.ok) serverParsed = await pResp.json();
+          } catch {}
+        }
 
         if (serverParsed?.ok && serverParsed.text) {
           const pagesNote = serverParsed.meta?.pages ? `, ~${serverParsed.meta.pages} page(s)` : '';
@@ -2650,22 +2857,26 @@
         } else if (lowerName.endsWith('.pdf') || att.mimeType === 'application/pdf') {
           reports.push(analyzePdfFile(name, decoded));
         } else {
-          reports.push(`📎 **${name}** (${att.mimeType || 'office document'}) — could not extract text locally.`);
+          reports.push(`📎 **${name}** (${att.mimeType || 'office document'}) — on-device parsing for this binary format is unavailable.`);
         }
       } else if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) {
-        reports.push(analyzeCsvFile(name, decoded, userText, logThought));
+        const csvReport = analyzeCsvFile(name, decoded, userText, logThought, {
+          signal: opts.signal,
+          maxRows: opts.maxCsvRows,
+        });
+        if (csvReport) reports.push(csvReport);
       } else if (lowerName.endsWith('.json') || att.mimeType === 'application/json') {
         reports.push(analyzeJsonFile(name, decoded, userText, logThought));
       } else if (/\.(js|ts|jsx|tsx|py|html|css|java|cpp|c|go|rs|sh|ps1|sql)$/i.test(lowerName)) {
         let rep = analyzeCodeFile(name, decoded, userText);
         if (decoded.length > 2500) {
-          rep += `\n\n**Relevant Excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
+          rep += `\n\n⚠️ **Partial-file excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
         }
         reports.push(rep);
       } else {
         let rep = analyzeTextOrLogFile(name, decoded, userText);
         if (decoded.length > 2500) {
-          rep += `\n\n**Relevant Excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
+          rep += `\n\n⚠️ **Partial-file excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
         }
         reports.push(rep);
       }
@@ -3114,683 +3325,6 @@
     return '';
   }
 
-  // -------------------- Built-In Knowledge Engine & Structured Comparisons --------------------
-  const CONCEPT_KB = [
-    {
-      keys: ['oauth', 'oauth 2', 'oauth2'],
-      title: 'OAuth 2.0',
-      tldr: 'OAuth 2.0 lets an app access your data on another service without ever seeing your password.',
-      analogy: 'Like a **hotel keycard**: the front desk verifies your ID once and issues a limited key that only opens your room until checkout.',
-      steps: ['**Redirect** with requested scopes', '**User Consent**', '**Token Exchange**', '**Bearer API Calls** until expiry'],
-    },
-    {
-      keys: ['rest', 'rest api', 'restful'],
-      title: 'REST APIs & HTTP',
-      tldr: 'REST APIs exchange structured JSON data over standard HTTP verbs (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`).',
-      analogy: 'Like ordering at a restaurant: you send a structured request to the waiter and receive a JSON meal back.',
-      steps: ['`GET` reads data', '`POST` creates resources', '`PUT/PATCH` updates', '`DELETE` removes; status codes (`200`, `400`, `401`, `404`, `500`) report the outcome'],
-    },
-    {
-      keys: ['graphql'],
-      title: 'GraphQL',
-      tldr: 'GraphQL is a strongly typed API query language where clients request the exact fields they need in a single request.',
-      analogy: 'Like a custom buffet order form instead of fixed restaurant combo meals.',
-      steps: ['Single `/graphql` endpoint with a typed **Schema**', '**Queries** read, **Mutations** write, **Subscriptions** stream', 'Prevents over-fetching and under-fetching'],
-    },
-    {
-      keys: ['react hooks', 'usestate', 'useeffect', 'hooks'],
-      title: 'React Hooks',
-      tldr: 'React Hooks (`useState`, `useEffect`, `useMemo`, `useRef`) let function components manage state, side effects, and lifecycle logic without classes.',
-      analogy: 'Like plug-in utility belts for function components—each hook attaches a specific capability (memory, sync, refs).',
-      steps: ['`useState` stores reactive component state', '`useEffect` syncs with external systems (APIs, timers, DOM)', 'Rules: only call hooks at the **top level** of React functions'],
-      code: '```jsx\nconst [count, setCount] = useState(0);\nuseEffect(() => { document.title = `Count: ${count}`; }, [count]);\n```',
-    },
-    {
-      keys: ['virtual dom', 'reconciliation'],
-      title: 'Virtual DOM',
-      tldr: 'The Virtual DOM is a lightweight in-memory tree representation of the UI that React diffs before applying minimal updates to the real browser DOM.',
-      analogy: 'Like editing a blueprint on paper and only repainting the changed walls in the actual house.',
-      steps: ['State changes trigger a new Virtual DOM tree', 'Diffing algorithm compares old vs. new tree', 'Only changed real DOM nodes are updated'],
-    },
-    {
-      keys: ['flexbox', 'css grid', 'css layout'],
-      title: 'CSS Flexbox & Grid',
-      tldr: 'Flexbox arranges items along a single axis (row or column), while CSS Grid controls two-dimensional rows and columns simultaneously.',
-      analogy: 'Flexbox is a bookshelf (1D line); Grid is a chessboard (2D rows + columns).',
-      steps: ['Use `display: flex` for navbars, toolbars, and centering', 'Use `display: grid` for page layouts and card matrices'],
-    },
-    {
-      keys: ['websocket', 'websockets', 'ws'],
-      title: 'WebSockets',
-      tldr: 'WebSockets provide a persistent, full-duplex TCP connection between client and server for real-time two-way messaging.',
-      analogy: 'HTTP is sending letters; WebSockets is an open phone call where either side can talk anytime.',
-      steps: ['Starts with an HTTP `Upgrade: websocket` handshake', 'Low-latency bidirectional frames without polling overhead'],
-    },
-    {
-      keys: ['jwt', 'json web token'],
-      title: 'JWT (JSON Web Tokens)',
-      tldr: 'A JWT is a compact, URL-safe, digitally signed token (`header.payload.signature`) used for stateless authentication and claims.',
-      analogy: 'Like a tamper-evident wristband at a concert: anyone can read your tier, but only the issuer can sign a valid one.',
-      steps: ['Base64Url-encoded **Header** + **Payload** + cryptographic **Signature**', 'Payload is readable by anyone—never store secrets inside it'],
-    },
-    {
-      keys: ['async', 'await', 'promise', 'promises', 'event loop'],
-      title: 'Async / Await & Event Loop',
-      tldr: '`async/await` lets non-blocking operations (like network requests) read cleanly top-to-bottom without freezing the UI thread.',
-      analogy: 'Like getting a restaurant buzzer: you stay free to do other things until your order is ready.',
-      steps: ['A **Promise** is `pending`, `fulfilled`, or `rejected`', '`async` functions return a Promise; `await` yields to the event loop until settled'],
-    },
-    {
-      keys: ['closure', 'closures', 'lexical scope'],
-      title: 'Closures',
-      tldr: 'A closure is a function bundled together with its surrounding lexical environment, remembering outer variables even after the outer function returns.',
-      analogy: 'Like a backpack a function carries with it containing the variables from where it was born.',
-      steps: ['Enables private state, factories, memoization, and callbacks', 'Be mindful of unintended memory retention in long-lived listeners'],
-    },
-    {
-      keys: ['typescript', 'type safety'],
-      title: 'TypeScript',
-      tldr: 'TypeScript adds static types on top of JavaScript so bugs, typos, and contract mismatches are caught at compile time before code runs.',
-      analogy: 'Like spellcheck and guardrails for JavaScript.',
-      steps: ['Compiles away to plain JavaScript', 'Provides `interface`, `type`, generics, and union narrowing'],
-    },
-    {
-      keys: ['git', 'github', 'branch', 'rebase'],
-      title: 'Git Version Control',
-      tldr: 'Git saves snapshots (commits) of your project so you can work on isolated branches and merge safely.',
-      analogy: 'Like save slots in a game—branch off to experiment, and merge back when ready.',
-      steps: ['`git status` & `git diff`', '`git switch -c feature`', '`git add . && git commit -m "..."`', '`git pull --rebase` / `git merge`'],
-    },
-    {
-      keys: ['docker', 'container', 'containers'],
-      title: 'Docker & Containers',
-      tldr: 'Docker packages an app with its exact runtime and dependencies into a portable container that runs identically everywhere.',
-      analogy: 'Like a standardized shipping container handled the same way by every port.',
-      steps: ['**Dockerfile** (recipe)', '**Image** (built snapshot)', '**Container** (running instance)'],
-    },
-    {
-      keys: ['kubernetes', 'k8s'],
-      title: 'Kubernetes (K8s)',
-      tldr: 'Kubernetes automates deploying, scaling, self-healing, and load-balancing containerized applications across clusters.',
-      analogy: 'If Docker is a shipping container, Kubernetes is the automated port crane and logistics captain.',
-      steps: ['**Pods** run containers; **Deployments** manage replicas; **Services** expose stable networking'],
-    },
-    {
-      keys: ['sql', 'nosql', 'database', 'acid'],
-      title: 'SQL, NoSQL & ACID',
-      tldr: 'SQL databases store relational tables with ACID transactions; NoSQL stores flexible documents or key-value pairs for horizontal scale.',
-      analogy: 'SQL is a strict relational spreadsheet; NoSQL is a folder of flexible JSON notes.',
-      steps: ['**ACID**: Atomicity, Consistency, Isolation, Durability', 'Use **SQL** (PostgreSQL) for joins & transactions; **NoSQL** (MongoDB, Redis) for flexible schemas & caching'],
-    },
-    {
-      keys: ['index', 'database indexing', 'b-tree'],
-      title: 'Database Indexing',
-      tldr: 'An index is an auxiliary data structure (usually a B-Tree) that lets a database find rows in `O(log n)` instead of scanning the entire table.',
-      analogy: 'Like the index at the back of a textbook—jump straight to page 240 instead of reading every page.',
-      steps: ['Speeds up `WHERE`, `JOIN`, and `ORDER BY` queries', 'Adds slight write overhead and storage cost'],
-    },
-    {
-      keys: ['redis', 'caching', 'cache'],
-      title: 'Caching & Redis',
-      tldr: 'Caching stores frequently accessed data in fast memory (like Redis) to cut database load and reduce latency from milliseconds to microseconds.',
-      analogy: 'Keeping your daily tools on your desk instead of walking to the warehouse every time.',
-      steps: ['Common patterns: **Cache-Aside**, **Write-Through**, **TTL expiration**', 'Invalidate or expire stale keys carefully'],
-    },
-    {
-      keys: ['big o', 'big-o', 'time complexity'],
-      title: 'Big-O Complexity',
-      tldr: 'Big-O measures how runtime or memory scales as input size `n` grows.',
-      analogy: 'Scanning every page of a phonebook is `O(n)`; halving it each step (binary search) is `O(log n)`.',
-      steps: ['`O(1)` Constant', '`O(log n)` Logarithmic', '`O(n)` Linear', '`O(n log n)` Merge/Timsort', '`O(n²)` Quadratic'],
-    },
-    {
-      keys: ['binary search'],
-      title: 'Binary Search',
-      tldr: 'Binary search finds a target in a **sorted** array in `O(log n)` time by repeatedly halving the search interval.',
-      analogy: 'Guessing a number between 1 and 100 by always guessing the midpoint.',
-      steps: ['Check `mid = Math.floor((lo + hi) / 2)`', 'Eliminate the half that cannot contain the target'],
-    },
-    {
-      keys: ['hash map', 'hashmap', 'hash table', 'dictionary'],
-      title: 'Hash Tables / Hash Maps',
-      tldr: 'Hash maps store key-value pairs with average `O(1)` lookup, insertion, and deletion using a hash function.',
-      analogy: 'Like coat check tickets: your ticket number maps directly to your hook.',
-      steps: ['Hash function maps key → bucket index', 'Collisions handled via chaining or open addressing'],
-    },
-    {
-      keys: ['recursion', 'dynamic programming', 'memoization'],
-      title: 'Recursion & Dynamic Programming',
-      tldr: 'Recursion solves a problem via smaller subproblems; Dynamic Programming (DP) caches overlapping subproblems to avoid redundant work.',
-      analogy: 'DP is writing down answers on a sticky note so you never solve the same sub-puzzle twice.',
-      steps: ['Top-down (**Memoization**) vs. Bottom-up (**Tabulation**)', 'Requires base case + recurrence relation'],
-    },
-    {
-      keys: ['dns', 'domain name'],
-      title: 'How DNS Works',
-      tldr: 'DNS translates human domain names (`example.com`) into IP addresses.',
-      analogy: 'It is the internet’s phonebook.',
-      steps: ['Check browser/OS cache', 'Query Recursive Resolver → Root → TLD → Authoritative NS', 'Return IP so the browser connects'],
-    },
-    {
-      keys: ['https', 'tls', 'ssl', 'encryption'],
-      title: 'HTTPS & TLS',
-      tldr: 'HTTPS wraps HTTP in TLS encryption, guaranteeing confidentiality, integrity, and server identity via certificates.',
-      analogy: 'Putting your postcard inside a locked, tamper-proof briefcase verified by a passport.',
-      steps: ['TLS handshake verifies certificate and negotiates symmetric session keys', 'All subsequent HTTP traffic is encrypted'],
-    },
-    {
-      keys: ['cors', 'cross-origin'],
-      title: 'CORS (Cross-Origin Resource Sharing)',
-      tldr: 'CORS is a browser security policy controlling which external origins can read a server’s response.',
-      analogy: 'A security desk checking whether an outside visitor is on the host’s guest list.',
-      steps: ['Browser sends `Origin` header (and `OPTIONS` preflight for non-simple requests)', 'Fix on the **server** with `Access-Control-Allow-Origin` or a backend proxy'],
-    },
-    {
-      keys: ['ci/cd', 'cicd', 'continuous integration'],
-      title: 'CI/CD',
-      tldr: 'Continuous Integration (CI) automatically builds and tests every commit; Continuous Delivery/Deployment (CD) ships verified changes safely.',
-      analogy: 'An automated factory assembly line with quality checks at every station.',
-      steps: ['Lint → Unit/Integration Tests → Build Artifact → Deploy to Staging/Prod'],
-    },
-    {
-      keys: ['machine learning', 'neural network', 'deep learning'],
-      title: 'Machine Learning & Neural Networks',
-      tldr: 'Machine learning trains mathematical models on examples to recognize patterns and make predictions without hard-coded rules.',
-      analogy: 'Like teaching a child to recognize dogs by showing thousands of labeled photos until they learn the features.',
-      steps: ['Collect & clean data', 'Train weights via loss minimization (gradient descent)', 'Evaluate on unseen test data'],
-    },
-    {
-      keys: ['transformer', 'llm', 'attention', 'large language model'],
-      title: 'Transformers & LLMs',
-      tldr: 'Transformers process sequences in parallel using **self-attention**, allowing LLMs to weigh relationships between all tokens in context.',
-      analogy: 'Reading a whole sentence at once and drawing spotlight beams between related words (e.g., pronouns and their nouns).',
-      steps: ['Tokenization → Embeddings + Positional Encoding', 'Multi-Head Self-Attention + Feed-Forward layers', 'Next-token probability prediction'],
-    },
-    {
-      keys: ['rag', 'retrieval augmented', 'embeddings', 'vector database'],
-      title: 'RAG & Vector Embeddings',
-      tldr: 'Retrieval-Augmented Generation (RAG) searches your documents using vector embeddings and injects relevant passages into the prompt before generating an answer.',
-      analogy: 'Taking an open-book exam where you look up the exact textbook page before writing your answer.',
-      steps: ['Chunk documents → Compute embeddings → Store in vector index', 'Retrieve top-k chunks for the query → Ground the response'],
-    },
-    {
-      keys: ['overfitting', 'bias variance', 'underfitting'],
-      title: 'Overfitting vs. Underfitting',
-      tldr: 'Overfitting happens when a model memorizes training noise and fails on new data; underfitting means the model is too simple to capture the pattern.',
-      analogy: 'Memorizing exact practice-test answers (overfitting) vs. not studying enough (underfitting).',
-      steps: ['Prevent overfitting with **validation splits**, **regularization**, **dropout**, and **more data**'],
-    },
-    {
-      keys: ['sky blue', 'rayleigh'],
-      title: 'Why Is the Sky Blue?',
-      tldr: 'Sunlight contains all colors, and Earth’s atmosphere scatters shorter **blue** wavelengths much more strongly than longer red wavelengths (**Rayleigh scattering**).',
-      analogy: 'Small ocean waves bounce off tiny pebbles while long swells pass right over them.',
-      steps: ['Blue light (~450nm) scatters ~10× more than red light (~700nm)', 'At sunset, light travels through more atmosphere, leaving reds and oranges'],
-    },
-    {
-      keys: ['photosynthesis'],
-      title: 'Photosynthesis',
-      tldr: 'Plants convert sunlight, water (`H₂O`), and carbon dioxide (`CO₂`) into glucose (energy) and oxygen (`O₂`).',
-      analogy: 'Solar-powered sugar factories inside plant leaves.',
-      steps: ['**Light-dependent reactions** (in thylakoids) split water and make ATP/NADPH', '**Calvin cycle** fixes `CO₂` into glucose'],
-    },
-    {
-      keys: ['pomodoro', 'time management', 'productivity'],
-      title: 'Pomodoro Technique',
-      tldr: 'Work with full focus for **25 minutes**, then take a **5-minute break**; after 4 cycles, take a 15–30 minute rest.',
-      analogy: 'Sprinting in manageable intervals instead of burning out in a marathon.',
-      steps: ['Pick 1 clear task → 25m timer → 5m break → Repeat'],
-    },
-  ];
-
-  const TECH_PROFILES = {
-    python: { label: 'Python', typing: 'Dynamic, strongly typed', perf: 'Moderate (interpreted, fast C extensions)', learning: 'Very gentle', best: 'AI/ML, data science, scripting, rapid backend APIs', tradeoff: 'Slower raw CPU loops; GIL in standard CPython' },
-    javascript: { label: 'JavaScript', typing: 'Dynamic, weakly typed', perf: 'Fast (JIT V8)', learning: 'Gentle', best: 'Web frontends, Node.js APIs, full-stack', tradeoff: 'Runtime type surprises without TypeScript' },
-    typescript: { label: 'TypeScript', typing: 'Static structural types', perf: 'Fast (compiles to JS)', learning: 'Moderate', best: 'Large web apps, maintainable APIs, shared teams', tradeoff: 'Build/compile step and type-system complexity' },
-    rust: { label: 'Rust', typing: 'Static, ownership & lifetimes', perf: 'C/C++-level native speed', learning: 'Steep (borrow checker)', best: 'Systems programming, high-throughput backends, WebAssembly', tradeoff: 'Longer initial compile & learning curve' },
-    go: { label: 'Go', typing: 'Static, simple', perf: 'Fast compiled native', learning: 'Gentle', best: 'Microservices, cloud CLIs, concurrent network servers', tradeoff: 'Verbose error handling; fewer abstractions' },
-    java: { label: 'Java', typing: 'Static, OOP', perf: 'Fast (JVM JIT)', learning: 'Moderate', best: 'Enterprise backends, Android, large distributed systems', tradeoff: 'Higher memory footprint and boilerplate' },
-    'c++': { label: 'C++', typing: 'Static, manual/RAII', perf: 'Maximum native control', learning: 'Steep', best: 'Game engines, embedded, HFT, compilers', tradeoff: 'Memory-safety pitfalls if misused' },
-    sql: { label: 'SQL', typing: 'Strict relational schema', perf: 'Fast indexed joins & ACID', learning: 'Gentle to moderate', best: 'Transactional data, complex relationships, reporting', tradeoff: 'Schema migrations; harder horizontal sharding' },
-    nosql: { label: 'NoSQL', typing: 'Flexible / schema-less', perf: 'High write/read scale', learning: 'Gentle', best: 'Unstructured documents, caching, massive scale', tradeoff: 'Limited cross-collection joins & eventual consistency' },
-    postgresql: { label: 'PostgreSQL', typing: 'Relational + JSONB', perf: 'Strong ACID & indexing', learning: 'Moderate', best: 'General-purpose production apps, analytics, geospatial', tradeoff: 'Vertical-first scaling compared to distributed NoSQL' },
-    mongodb: { label: 'MongoDB', typing: 'JSON-like BSON documents', perf: 'Fast document reads/writes', learning: 'Gentle', best: 'Rapidly evolving schemas, content catalogs', tradeoff: 'Denormalization needed for relational queries' },
-    redis: { label: 'Redis', typing: 'In-memory key-value / structures', perf: 'Sub-millisecond latency', learning: 'Gentle', best: 'Caching, rate limiting, sessions, pub/sub queues', tradeoff: 'RAM-bound dataset size' },
-    react: { label: 'React', typing: 'UI Library (JSX + hooks)', perf: 'Virtual DOM', learning: 'Moderate', best: 'Ecosystem depth, SPAs, React Native', tradeoff: 'Requires choosing router/state libraries' },
-    vue: { label: 'Vue', typing: 'Progressive Framework (SFCs)', perf: 'Fine-grained reactivity', learning: 'Gentle', best: 'Fast onboarding, clean templates + reactivity', tradeoff: 'Smaller job market than React' },
-    svelte: { label: 'Svelte', typing: 'Compiler-based UI', perf: 'No Virtual DOM overhead', learning: 'Gentle', best: 'Lightweight, ultra-fast interactive web apps', tradeoff: 'Smaller third-party ecosystem' },
-    rest: { label: 'REST', typing: 'HTTP verbs + resource URLs', perf: 'Cacheable via HTTP', learning: 'Gentle', best: 'Public APIs, CRUD services, simple caching', tradeoff: 'Over-fetching or multiple round-trips' },
-    graphql: { label: 'GraphQL', typing: 'Strongly typed schema', perf: 'Single-query exact fields', learning: 'Moderate', best: 'Complex nested UIs, mobile clients', tradeoff: 'HTTP caching & N+1 resolver complexity' },
-    grpc: { label: 'gRPC', typing: 'Protobuf binary contracts', perf: 'Ultra-fast HTTP/2', learning: 'Moderate', best: 'Internal microservice-to-microservice calls', tradeoff: 'Less human-readable; requires browser proxy' },
-    docker: { label: 'Docker', typing: 'Container runtime/packaging', perf: 'Near-native OS isolation', learning: 'Gentle', best: 'Packaging & running apps identically everywhere', tradeoff: 'Single-host focus without an orchestrator' },
-    kubernetes: { label: 'Kubernetes', typing: 'Cluster orchestrator', perf: 'Auto-scaling & self-healing', learning: 'Steep', best: 'Multi-node production fleets', tradeoff: 'Significant operational complexity for small apps' },
-    tcp: { label: 'TCP', typing: 'Connection-oriented', perf: 'Reliable, ordered delivery', learning: '—', best: 'Web, APIs, databases, file transfers', tradeoff: 'Handshake & retransmission latency' },
-    udp: { label: 'UDP', typing: 'Connectionless', perf: 'Minimal overhead, lowest latency', learning: '—', best: 'Gaming, live video/voice, DNS', tradeoff: 'Packets can drop or arrive out of order' },
-    'git merge': { label: 'git merge', typing: 'Preserves full branch history', perf: 'Non-destructive', learning: 'Gentle', best: 'Shared branches & audit trails', tradeoff: 'Creates merge commits' },
-    'git rebase': { label: 'git rebase', typing: 'Rewrites linear history', perf: 'Clean commit graph', learning: 'Moderate', best: 'Local feature branches before PR', tradeoff: 'Never rebase shared public history' },
-    iphone: { label: 'iPhone (iOS)', typing: 'Tight Apple hardware-software integration', perf: 'High single-core efficiency & long OS updates', learning: 'Very intuitive', best: 'Ecosystem continuity, resale value, consistent video/camera', tradeoff: 'Higher upfront cost; less hardware variety & customization' },
-    ios: { label: 'iOS', typing: 'Closed, curated Apple ecosystem', perf: 'Optimized for Apple Silicon', learning: 'Very intuitive', best: 'Privacy defaults, AirDrop/iMessage, long-term support', tradeoff: 'Limited sideloading and UI customization' },
-    android: { label: 'Android', typing: 'Open ecosystem across many OEMs', perf: 'Varies by tier (flagship to budget)', learning: 'Gentle', best: 'Hardware choice, customization, file/app freedom', tradeoff: 'Update longevity varies by manufacturer' },
-    windows: { label: 'Windows', typing: 'Broadest desktop hardware & gaming OS', perf: 'DirectX gaming & wide driver support', learning: 'Gentle', best: 'PC gaming, enterprise software, hardware flexibility', tradeoff: 'More background telemetry and driver variance' },
-    mac: { label: 'Mac (macOS)', typing: 'Unix-based Apple Silicon desktop', perf: 'Top performance-per-watt & battery life', learning: 'Gentle', best: 'Creative workflows, dev terminal + UI polish, iPhone integration', tradeoff: 'Limited internal upgradability and AAA gaming' },
-    macos: { label: 'macOS', typing: 'Unix-based desktop OS', perf: 'Optimized for Apple Silicon', learning: 'Gentle', best: 'Software engineering, media production, battery life', tradeoff: 'Tied to Apple hardware' },
-    linux: { label: 'Linux', typing: 'Open-source Unix-like kernel/distros', perf: 'Lightweight, server & container standard', learning: 'Moderate to steep', best: 'Servers, cloud, DevOps, full system control', tradeoff: 'Some commercial desktop/creative apps require workarounds' },
-    mysql: { label: 'MySQL', typing: 'Relational SQL RDBMS', perf: 'Fast read-heavy web workloads', learning: 'Gentle', best: 'Standard web apps, WordPress/LAMP stacks', tradeoff: 'Less advanced SQL/JSON features than PostgreSQL' },
-    sqlite: { label: 'SQLite', typing: 'Embedded single-file SQL engine', perf: 'Zero-network-hop microsecond reads', learning: 'Very gentle', best: 'Local apps, prototypes, edge/read-heavy sites', tradeoff: 'Single-writer concurrency limits under heavy writes' },
-    nextjs: { label: 'Next.js', typing: 'Full-stack React framework (SSR/SSG/RSC)', perf: 'Edge/server rendering + caching', learning: 'Moderate', best: 'SEO-critical React apps & full-stack web products', tradeoff: 'Framework complexity and frequent paradigm shifts' },
-    aws: { label: 'AWS', typing: 'Full-spectrum cloud infrastructure', perf: 'Global scale & 200+ services', learning: 'Steep', best: 'Enterprise workloads, custom infra, compliance', tradeoff: 'Complex IAM/pricing compared to PaaS' },
-    render: { label: 'Render', typing: 'Managed PaaS (web services, DBs, cron)', perf: 'Zero-config deploys from Git', learning: 'Very gentle', best: 'Shipping Python/Node/Docker apps fast without DevOps', tradeoff: 'Less granular infra control than raw AWS' },
-    vercel: { label: 'Vercel', typing: 'Frontend & serverless edge platform', perf: 'Global CDN + instant previews', learning: 'Very gentle', best: 'Next.js, static/SSR frontends, edge APIs', tradeoff: 'Not suited for long-running stateful backends' },
-    coffee: { label: 'Coffee', typing: 'Higher caffeine (~95mg/cup), bold roast', perf: 'Fast alertness spike', learning: '—', best: 'Morning focus, rich flavor profiles, espresso/pour-over', tradeoff: 'Can cause jitters or afternoon crash if overdone' },
-    tea: { label: 'Tea', typing: 'Moderate caffeine (~25–50mg) + L-theanine', perf: 'Smoother, sustained calm focus', learning: '—', best: 'Gentle energy, hydration, afternoon sipping', tradeoff: 'Lower immediate kick than espresso' },
-    renting: { label: 'Renting', typing: 'Flexible monthly housing lease', perf: 'Predictable short-term cost, zero repair bills', learning: '—', best: 'Mobility, investing capital elsewhere, short horizons (<5 yrs)', tradeoff: 'No equity buildup; rent can increase at renewal' },
-    buying: { label: 'Buying', typing: 'Long-term property ownership', perf: 'Builds equity & locks principal/interest', learning: '—', best: 'Stability (5+ yrs), customization, forced savings', tradeoff: 'High upfront closing costs, maintenance, lower liquidity' },
-    remote: { label: 'Remote Work', typing: 'Distributed, async-first collaboration', perf: 'Zero commute, deep focus blocks', learning: '—', best: 'Autonomy, geographic flexibility, lower overhead', tradeoff: 'Requires intentional communication to avoid isolation' },
-    office: { label: 'In-Office Work', typing: 'Co-located synchronous collaboration', perf: 'Fast ad-hoc whiteboarding & mentoring', learning: '—', best: 'Early-career onboarding, tight cross-team sprints', tradeoff: 'Commute time/cost and more desk interruptions' },
-    cats: { label: 'Cats', typing: 'Independent, quiet, indoor-friendly', perf: 'Low daily maintenance (litter box, solo play)', learning: '—', best: 'Apartments, busy schedules, calm companionship', tradeoff: 'Less trainable for outdoor adventures' },
-    dogs: { label: 'Dogs', typing: 'Social, loyal, routine-driven', perf: 'Encourages daily walks & active lifestyle', learning: '—', best: 'Active owners, outdoor companionship, trainability', tradeoff: 'Higher time commitment (walks, boarding, training)' },
-  };
-
-  function cleanComparisonSubject(raw, isLeft) {
-    let s = String(raw || '').trim();
-    if (isLeft) {
-      s = s.replace(/^(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?(?:compare|contrast|what(?:'s|\s+is)\s+the\s+difference\s+between|difference\s+between|which\s+is\s+better[:,]?\s*|should\s+i\s+(?:use|pick|choose|buy|learn|get)\s*)\s+/i, '');
-    } else {
-      s = s.replace(/\s+(?:for|in|when|to|on)\s+.+$/i, '');
-    }
-    return s.replace(/[?.!,;:]+$/, '').trim();
-  }
-
-  function tryConceptOrComparison(userText, prefs) {
-    const lower = userText.toLowerCase();
-
-    // 1. Universal comparison matcher: "X vs Y", "compare X and/with/to Y", "difference between X and Y", "which is better X or Y"
-    const vsMatch =
-      userText.match(/(.{2,50}?)\s+(?:vs\.?|versus)\s+(.{2,60})/i) ||
-      userText.match(/\b(?:compare|contrast)\s+(.{2,45}?)\s+(?:and|with|to|against)\s+(.{2,55})/i) ||
-      userText.match(/difference\s+between\s+(.{2,45}?)\s+and\s+(.{2,55})/i) ||
-      userText.match(/(?:which\s+is\s+better|should\s+i\s+(?:use|pick|choose|buy|learn|get))[:,]?\s+(.{2,45}?)\s+or\s+(.{2,55})/i);
-    if (vsMatch) {
-      const contextMatch = vsMatch[2].match(/\s+(for\s+.+)$/i);
-      const contextNote = contextMatch ? ` (${contextMatch[1].trim().replace(/[?.!]+$/, '')})` : '';
-      const a = cleanComparisonSubject(vsMatch[1], true);
-      const b = cleanComparisonSubject(vsMatch[2], false);
-      if (a && b && a.toLowerCase() !== b.toLowerCase()) {
-        const profA = TECH_PROFILES[a.toLowerCase()];
-        const profB = TECH_PROFILES[b.toLowerCase()];
-        if (profA && profB) {
-          return (
-            `### ${profA.label} vs. ${profB.label}${contextNote}\n\n` +
-            `| Dimension | ${profA.label} | ${profB.label} |\n| --- | --- | --- |\n` +
-            `| **Model / Style** | ${profA.typing} | ${profB.typing} |\n` +
-            `| **Performance / Feel** | ${profA.perf} | ${profB.perf} |\n` +
-            (profA.learning !== '—' || profB.learning !== '—' ? `| **Learning Curve** | ${profA.learning} | ${profB.learning} |\n` : '') +
-            `| **Best For** | ${profA.best} | ${profB.best} |\n` +
-            `| **Trade-off** | ${profA.tradeoff} | ${profB.tradeoff} |`
-          );
-        }
-        return (
-          `### ${a} vs. ${b}${contextNote}\n\n` +
-          `| Dimension | ${a} | ${b} |\n| --- | --- | --- |\n` +
-          `| **Core Strengths** | ${profA ? profA.best : `Excels where ${a}'s core strengths and ecosystem align with your goal`} | ${profB ? profB.best : `Excels where ${b}'s specialized capabilities matter most`} |\n` +
-          `| **Key Trade-off** | ${profA ? profA.tradeoff : `Check cost, complexity, and long-term maintenance for ${a}`} | ${profB ? profB.tradeoff : `Check cost, compatibility, and learning curve for ${b}`} |\n` +
-          `| **How to Choose** | Pick **${a}** if you value ${profA ? profA.typing.toLowerCase() : 'simplicity & immediate fit'} | Pick **${b}** if you prioritize ${profB ? profB.typing.toLowerCase() : 'specialized strengths & scale'} |\n\n` +
-          `*Tell me your specific priority (budget, speed, ease of use, or scale) and I'll recommend a clear winner.*`
-        );
-      }
-    }
-
-    // 2. Match CONCEPT_KB via exact regex or stemmed token scoring
-    for (const c of CONCEPT_KB) {
-      if (c.keys.some((k) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lower))) {
-        const parts = [`### ${c.title}`, c.tldr];
-        if (!prefs.concise || prefs.tutor) parts.push(`**Analogy:** ${c.analogy}`);
-        parts.push('**Key Points:**\n' + c.steps.map((s) => `- ${s}`).join('\n'));
-        if (c.code && !prefs.concise) parts.push(c.code);
-        return parts.join('\n\n');
-      }
-    }
-
-    const qTokens = tokenizeKeywords(userText);
-    if (qTokens.length >= 2) {
-      let best = null;
-      let bestScore = 0;
-      for (const c of CONCEPT_KB) {
-        const sc = scoreOverlap(qTokens, `${c.title} ${c.keys.join(' ')}`);
-        if (sc > bestScore) {
-          bestScore = sc;
-          best = c;
-        }
-      }
-      if (best && bestScore >= 0.48) {
-        const parts = [`### ${best.title}`, best.tldr];
-        if (!prefs.concise || prefs.tutor) parts.push(`**Analogy:** ${best.analogy}`);
-        parts.push('**Key Points:**\n' + best.steps.map((s) => `- ${s}`).join('\n'));
-        return parts.join('\n\n');
-      }
-    }
-
-    return '';
-  }
-
-  // -------------------- Smart Code Synthesis & Debugging --------------------
-  const CODE_RECIPES = [
-    {
-      match: /\breverse\s+(?:a\s+)?linked\s+list\b/i,
-      title: 'Reverse a Singly Linked List',
-      python: '```python\nclass ListNode:\n    def __init__(self, val=0, next=None):\n        self.val = val\n        self.next = next\n\ndef reverse_list(head: ListNode | None) -> ListNode | None:\n    prev, curr = None, head\n    while curr:\n        nxt = curr.next\n        curr.next = prev\n        prev = curr\n        curr = nxt\n    return prev\n```',
-      javascript: '```javascript\nfunction reverseList(head) {\n  let prev = null;\n  let curr = head;\n  while (curr) {\n    const next = curr.next;\n    curr.next = prev;\n    prev = curr;\n    curr = next;\n  }\n  return prev;\n}\n```',
-      note: 'Time: `O(n)` · Space: `O(1)` in-place pointer reversal.',
-    },
-    {
-      match: /\bbinary\s+search\b/i,
-      title: 'Binary Search',
-      python: '```python\ndef binary_search(nums: list[int], target: int) -> int:\n    lo, hi = 0, len(nums) - 1\n    while lo <= hi:\n        mid = (lo + hi) // 2\n        if nums[mid] == target:\n            return mid\n        if nums[mid] < target:\n            lo = mid + 1\n        else:\n            hi = mid - 1\n    return -1\n```',
-      javascript: '```javascript\nfunction binarySearch(nums, target) {\n  let lo = 0, hi = nums.length - 1;\n  while (lo <= hi) {\n    const mid = (lo + hi) >> 1;\n    if (nums[mid] === target) return mid;\n    if (nums[mid] < target) lo = mid + 1;\n    else hi = mid - 1;\n  }\n  return -1;\n}\n```',
-      note: 'Requires sorted input. Time: `O(log n)` · Space: `O(1)`.',
-    },
-    {
-      match: /\btwo\s*sum\b/i,
-      title: 'Two Sum (Hash Map)',
-      python: '```python\ndef two_sum(nums: list[int], target: int) -> list[int]:\n    seen: dict[int, int] = {}\n    for i, n in enumerate(nums):\n        comp = target - n\n        if comp in seen:\n            return [seen[comp], i]\n        seen[n] = i\n    return []\n```',
-      javascript: '```javascript\nfunction twoSum(nums, target) {\n  const seen = new Map();\n  for (let i = 0; i < nums.length; i++) {\n    const comp = target - nums[i];\n    if (seen.has(comp)) return [seen.get(comp), i];\n    seen.set(nums[i], i);\n  }\n  return [];\n}\n```',
-      note: 'Time: `O(n)` · Space: `O(n)`.',
-    },
-    {
-      match: /\bdebounce\b/i,
-      title: 'Debounce Utility',
-      javascript: '```javascript\nfunction debounce(fn, delayMs = 250) {\n  let timer = null;\n  return function (...args) {\n    clearTimeout(timer);\n    timer = setTimeout(() => fn.apply(this, args), delayMs);\n  };\n}\n```',
-      python: '```python\nimport threading\n\ndef debounce(wait_sec: float):\n    def decorator(fn):\n        timer = None\n        def debounced(*args, **kwargs):\n            nonlocal timer\n            if timer:\n                timer.cancel()\n            timer = threading.Timer(wait_sec, fn, args=args, kwargs=kwargs)\n            timer.start()\n        return debounced\n    return decorator\n```',
-      note: 'Delays execution until calls pause for `delayMs`.',
-    },
-    {
-      match: /\bfibonacci\b/i,
-      title: 'Fibonacci (Iterative O(n))',
-      python: '```python\ndef fib(n: int) -> int:\n    if n <= 1:\n        return n\n    a, b = 0, 1\n    for _ in range(2, n + 1):\n        a, b = b, a + b\n    return b\n```',
-      javascript: '```javascript\nfunction fib(n) {\n  if (n <= 1) return n;\n  let a = 0, b = 1;\n  for (let i = 2; i <= n; i++) [a, b] = [b, a + b];\n  return b;\n}\n```',
-      note: 'Time: `O(n)` · Space: `O(1)`.',
-    },
-    {
-      match: /\bpalindrome\b/i,
-      title: 'Palindrome Check',
-      python: '```python\ndef is_palindrome(s: str) -> bool:\n    cleaned = "".join(c.lower() for c in s if c.isalnum())\n    return cleaned == cleaned[::-1]\n```',
-      javascript: '```javascript\nfunction isPalindrome(s) {\n  const c = s.toLowerCase().replace(/[^a-z0-9]/g, "");\n  return c === [...c].reverse().join("");\n}\n```',
-      note: 'Ignores punctuation, spaces, and case.',
-    },
-    {
-      match: /\b(?:fetch|api|http)\b.*\b(retry|timeout)\b|\b(retry|timeout)\b.*\b(fetch|api|http)\b/i,
-      title: 'Fetch with Timeout & Retry',
-      javascript: '```javascript\nasync function fetchWithRetry(url, { retries = 3, timeoutMs = 5000 } = {}) {\n  for (let attempt = 0; attempt < retries; attempt++) {\n    const ctrl = new AbortController();\n    const timer = setTimeout(() => ctrl.abort(), timeoutMs);\n    try {\n      const res = await fetch(url, { signal: ctrl.signal });\n      if (!res.ok) throw new Error(`HTTP ${res.status}`);\n      return await res.json();\n    } catch (err) {\n      if (attempt === retries - 1) throw err;\n      await new Promise((r) => setTimeout(r, 300 * 2 ** attempt));\n    } finally {\n      clearTimeout(timer);\n    }\n  }\n}\n```',
-      python: '```python\nimport time, urllib.request\n\ndef fetch_with_retry(url: str, retries: int = 3, timeout: int = 5) -> str:\n    for attempt in range(retries):\n        try:\n            with urllib.request.urlopen(url, timeout=timeout) as resp:\n                return resp.read().decode("utf-8")\n        except Exception:\n            if attempt == retries - 1:\n                raise\n            time.sleep(0.3 * (2 ** attempt))\n```',
-      note: 'Uses exponential backoff and cleans up abort timers.',
-    },
-    {
-      match: /\b(organize|downloads|folder|sort files)\b/i,
-      title: 'Python File Organizer',
-      python: '```python\nfrom pathlib import Path\nimport shutil\n\nCATEGORIES = {\n    "Images": {".png", ".jpg", ".jpeg", ".gif", ".webp"},\n    "Documents": {".pdf", ".docx", ".txt", ".md", ".csv"},\n    "Archives": {".zip", ".tar", ".gz", ".7z"},\n    "Code": {".py", ".js", ".ts", ".html", ".css", ".json"},\n}\n\ndef organize_folder(target: Path) -> None:\n    for item in target.iterdir():\n        if not item.is_file():\n            continue\n        folder = next((k for k, exts in CATEGORIES.items() if item.suffix.lower() in exts), "Other")\n        dest = target / folder\n        dest.mkdir(exist_ok=True)\n        shutil.move(str(item), str(dest / item.name))\n\nif __name__ == "__main__":\n    organize_folder(Path.home() / "Downloads")\n```',
-      note: 'Safely groups files by extension without touching subdirectories.',
-    },
-    {
-      match: /\bsort\b.*\b(merge|quick)|mergesort|quicksort\b/i,
-      title: 'Quicksort / Mergesort',
-      python: '```python\ndef quicksort(arr: list[int]) -> list[int]:\n    if len(arr) <= 1:\n        return arr\n    pivot = arr[len(arr) // 2]\n    left = [x for x in arr if x < pivot]\n    mid = [x for x in arr if x == pivot]\n    right = [x for x in arr if x > pivot]\n    return quicksort(left) + mid + quicksort(right)\n```',
-      javascript: '```javascript\nfunction quicksort(arr) {\n  if (arr.length <= 1) return arr;\n  const pivot = arr[Math.floor(arr.length / 2)];\n  return [\n    ...quicksort(arr.filter((x) => x < pivot)),\n    ...arr.filter((x) => x === pivot),\n    ...quicksort(arr.filter((x) => x > pivot)),\n  ];\n}\n```',
-      note: 'Average time: `O(n log n)`.',
-    },
-    {
-      match: /\bemail\s+regex|validate\s+email\b/i,
-      title: 'Email Validation Regex',
-      javascript: '```javascript\nconst EMAIL_RE = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\nconst isValidEmail = (s) => EMAIL_RE.test(String(s).trim());\n```',
-      python: '```python\nimport re\nEMAIL_RE = re.compile(r"^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")\ndef is_valid_email(s: str) -> bool:\n    return bool(EMAIL_RE.match(s.strip()))\n```',
-      note: 'Pragmatic client/server format check; confirm ownership via verification email.',
-    },
-    {
-      match: /\bfizz\s*buzz\b/i,
-      title: 'FizzBuzz',
-      python: '```python\ndef fizzbuzz(n: int = 100) -> list[str]:\n    out = []\n    for i in range(1, n + 1):\n        if i % 15 == 0:\n            out.append("FizzBuzz")\n        elif i % 3 == 0:\n            out.append("Fizz")\n        elif i % 5 == 0:\n            out.append("Buzz")\n        else:\n            out.append(str(i))\n    return out\n```',
-      javascript: '```javascript\nfunction fizzBuzz(n = 100) {\n  return Array.from({ length: n }, (_, idx) => {\n    const i = idx + 1;\n    return (i % 3 === 0 ? "Fizz" : "") + (i % 5 === 0 ? "Buzz" : "") || String(i);\n  });\n}\n```',
-      note: 'Time: `O(n)` · Checks divisibility by 3 and 5 cleanly.',
-    },
-    {
-      match: /\banagrams?\b/i,
-      title: 'Anagram Checker',
-      javascript: '```javascript\nfunction isAnagram(a, b) {\n  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");\n  const s1 = norm(a), s2 = norm(b);\n  if (s1.length !== s2.length) return false;\n  const counts = {};\n  for (const c of s1) counts[c] = (counts[c] || 0) + 1;\n  for (const c of s2) {\n    if (!counts[c]) return false;\n    counts[c]--;\n  }\n  return true;\n}\n```',
-      python: '```python\nfrom collections import Counter\n\ndef is_anagram(a: str, b: str) -> bool:\n    clean = lambda s: [c.lower() for c in s if c.isalnum()]\n    return Counter(clean(a)) == Counter(clean(b))\n```',
-      note: 'Time: `O(n)` frequency count (faster than `O(n log n)` sorting).',
-    },
-    {
-      match: /\bflatten\b.*\b(?:array|list)\b/i,
-      title: 'Flatten Nested Array / List',
-      javascript: '```javascript\nconst flatten = (arr) => arr.flat(Infinity);\n```',
-      python: '```python\ndef flatten(items):\n    for x in items:\n        if isinstance(x, (list, tuple)):\n            yield from flatten(x)\n        else:\n            yield x\n```',
-      note: 'Handles arbitrarily deep nesting.',
-    },
-    {
-      match: /\blru\s*cache\b/i,
-      title: 'LRU Cache',
-      javascript: '```javascript\nclass LRUCache {\n  constructor(capacity) {\n    this.cap = capacity;\n    this.map = new Map();\n  }\n  get(key) {\n    if (!this.map.has(key)) return -1;\n    const val = this.map.get(key);\n    this.map.delete(key);\n    this.map.set(key, val);\n    return val;\n  }\n  put(key, val) {\n    this.map.delete(key);\n    this.map.set(key, val);\n    if (this.map.size > this.cap) this.map.delete(this.map.keys().next().value);\n  }\n}\n```',
-      python: '```python\nfrom collections import OrderedDict\n\nclass LRUCache:\n    def __init__(self, capacity: int):\n        self.cap = capacity\n        self.cache = OrderedDict()\n\n    def get(self, key: int) -> int:\n        if key not in self.cache:\n            return -1\n        self.cache.move_to_end(key)\n        return self.cache[key]\n\n    def put(self, key: int, value: int) -> None:\n        self.cache[key] = value\n        self.cache.move_to_end(key)\n        if len(self.cache) > self.cap:\n            self.cache.popitem(last=False)\n```',
-      note: 'Time: `O(1)` for both `get` and `put`.',
-    },
-  ];
-
-  function tryCodingAnswer(userText, prefs) {
-    const lower = userText.toLowerCase();
-    if (!/\b(code|script|function|program|write|build|implement|debug|fix|error|bug|regex|query|sql|python|javascript|typescript|html|css|bash|powershell|linked list|binary search|two sum|debounce|fibonacci|palindrome|quicksort|mergesort|fizz\s*buzz|anagrams?|flatten|lru\s*cache)\b/i.test(lower)) {
-      return '';
-    }
-
-    // 1. Targeted Debugging Guides
-    if (/\b(cannot read propert|undefined is not|typeerror|null)\b/i.test(lower)) {
-      return (
-        '### Fixing `TypeError` / `undefined` Access\n\n' +
-        '```javascript\nconst value = obj?.nested?.field ?? "fallback";\n```\n\n' +
-        '- Guard async or nullable data before reading properties (`if (!data) return;`).'
-      );
-    }
-    if (/\b(eaddrinuse|address already in use)\b/i.test(lower)) {
-      return (
-        '### Fixing `EADDRINUSE` (Port Already in Use)\n\n' +
-        '- Find and stop the process holding the port, or switch your server to an unused port (e.g., `8001`).\n' +
-        '- On Windows PowerShell: `Get-NetTCPConnection -LocalPort 8000 | Select-Object OwningProcess`'
-      );
-    }
-    if (/\b(syntaxerror.*json|unexpected token.*json|json\.parse)\b/i.test(lower)) {
-      return (
-        '### Fixing `JSON.parse` SyntaxError\n\n' +
-        '- Usually caused by trailing commas, single quotes, or an HTML error page returned instead of JSON.\n' +
-        '- Check `res.ok` and `res.headers.get("content-type")` before calling `await res.json()`.'
-      );
-    }
-    if (/\b(keyerror|indexerror|modulenotfounderror)\b/i.test(lower)) {
-      return (
-        '### Fixing Python `KeyError` / `IndexError` / `ModuleNotFoundError`\n\n' +
-        '- `KeyError`: use `d.get("key", default)` instead of `d["key"]`.\n' +
-        '- `IndexError`: check `if idx < len(items):` before indexing.\n' +
-        '- `ModuleNotFoundError`: ensure your virtual environment is active and run `pip install <package>`.'
-      );
-    }
-
-    const lang = prefs.preferredLang ||
-      (/\bpython\b/i.test(lower) ? 'python'
-        : /\btypescript\b/i.test(lower) ? 'typescript'
-          : /\bsql\b/i.test(lower) ? 'sql'
-            : /\bhtml|css\b/i.test(lower) ? 'html'
-              : 'javascript');
-
-    // 2. Match curated CODE_RECIPES
-    for (const r of CODE_RECIPES) {
-      if (r.match.test(lower)) {
-        const snippet = r[lang] || r.javascript || r.python;
-        return `### ${r.title}\n\n${snippet}\n\n${r.note}`;
-      }
-    }
-
-    if (lang === 'sql' && /\b(select|join|group|table|query)\b/i.test(lower)) {
-      return (
-        '### SQL Query Template\n\n' +
-        '```sql\nSELECT u.id, u.name, COUNT(o.id) AS total_orders\nFROM users u\nLEFT JOIN orders o ON o.user_id = u.id\nWHERE u.active = TRUE\nGROUP BY u.id, u.name\nORDER BY total_orders DESC\nLIMIT 25;\n```'
-      );
-    }
-
-    return '';
-  }
-
-  function tryWritingOrFollowUp(userText, history, prefs) {
-    const lower = userText.toLowerCase();
-    const lastBot = [...history].reverse().find((m) => m.role === 'assistant')?.text || '';
-    const lastUser = [...history].reverse().find((m) => m.role === 'user' && m.text !== userText)?.text || '';
-
-    if (/\bwhat\s+did\s+i\s+(?:just\s+)?ask\b/i.test(lower)) {
-      return lastUser
-        ? `Your previous message was:\n> ${lastUser}`
-        : "This is your first message in this conversation.";
-    }
-
-    if (lastBot && /\b(shorter|summarize|tldr|tl;dr|bullet|bullets)\b/i.test(lower) && userText.length < 70) {
-      const sents = lastBot.replace(/[#*`>]/g, '').split(/(?<=[.!?])\s+/).filter((s) => s.length > 15);
-      return '**Summary:**\n' + sents.slice(0, 3).map((s) => `- ${s.trim()}`).join('\n');
-    }
-
-    if (/\b(email|follow[- ]?up|cover letter|message|apology|thank you)\b/i.test(lower)) {
-      const isInterview = /interview/i.test(lower);
-      return (
-        `### ${isInterview ? 'Post-Interview Follow-Up Email' : 'Email Draft'}\n\n` +
-        `**Subject:** ${isInterview ? 'Thank you — [Role Title] interview' : 'Following up on [Topic]'}\n\n` +
-        `Hi [Name],\n\n` +
-        (isInterview
-          ? `Thank you for speaking with me about the **[Role Title]** role. I enjoyed discussing **[specific topic]** and look forward to next steps.`
-          : `Hope you're doing well! Reaching out about **${userText.slice(0, 70).trim()}**.\n\n- **Update:** [Key point]\n- **Next step:** [Proposed time]`) +
-        `\n\nBest,\n[Your Name]`
-      );
-    }
-
-    if (/\b(ideas|brainstorm|projects|plan|checklist|schedule|roadmap|steps)\b/i.test(lower)) {
-      if (/\b(web|html|css|javascript|weekend)\b/i.test(lower)) {
-        return (
-          '### 5 Weekend Web Project Ideas\n\n' +
-          '1. **Pomodoro + Ambient Soundboard** — Focus timer with Web Audio API rain/cafe noise.\n' +
-          '2. **Markdown Note & Flashcard App** — LocalStorage persistence + spaced-repetition quiz mode.\n' +
-          '3. **CSV / JSON Data Explorer** — Drag-and-drop table viewer with instant chart summaries.\n' +
-          '4. **CSS Grid & Flexbox Playground** — Live visual editor that exports clean CSS.\n' +
-          '5. **Personal Habit Tracker** — Streak heatmap calendar with exportable JSON backups.'
-        );
-      }
-      return (
-        '### Actionable Plan\n\n' +
-        '1. **Define the core goal** in one sentence.\n' +
-        '2. **Build the smallest working slice** first.\n' +
-        '3. **Test edge cases** and refine UX.\n' +
-        '4. **Ship & iterate** based on real feedback.'
-      );
-    }
-
-    return '';
-  }
-
-  // -------------------- General-Purpose Reasoning & Conversational Synthesizer --------------------
-  function synthesizeGeneralAnswer(userText, history, prefs, sessionFacts, internetEnabled, logThought) {
-    const raw = String(userText || '').trim();
-    const lower = raw.toLowerCase();
-    const nameFact = sessionFacts.find((f) => /name is/i.test(f));
-    const userName = nameFact ? nameFact.replace(/^User's name is\s+/i, '').trim() : '';
-    const lastBot = [...history].reverse().find((m) => m.role === 'assistant')?.text || '';
-    const lastUser = [...history].reverse().find((m) => m.role === 'user' && m.text !== userText)?.text || '';
-
-    if (typeof logThought === 'function') {
-      logThought('• Engaging general-purpose reasoning & conversational synthesis...');
-    }
-
-    // 1. Conversational & Identity queries
-    if (/^(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening))\b/i.test(lower)) {
-      return (
-        `Hey${userName ? ` ${userName}` : ''}! I'm **PrismBot 2.0** — your independent built-in AI.\n\n` +
-        'I can help you analyze CSV/JSON/code/logs, recommend charts, solve math & algebra, compare options, draft writing, or search the live web when **🌐 Internet** is checked. What are we working on?'
-      );
-    }
-    if (/^(?:how\s+are\s+you|how's\s+it\s+going|what'?s\s+up|how\s+do\s+you\s+do)\b/i.test(lower)) {
-      return `Doing great${userName ? `, ${userName}` : ''} — ready to think through whatever you throw at me! What would you like to tackle?`;
-    }
-    if (/^(?:thanks|thank\s+you|thx|ty|appreciate\s+it|awesome|nice|great\s+job|good\s+job)\b/i.test(lower)) {
-      return `You're welcome${userName ? `, ${userName}` : ''}! Let me know if you want to dive deeper or move on to the next thing.`;
-    }
-    if (/^(?:ok|okay|got\s+it|sounds\s+good|cool|sure)\b[.!]?$/i.test(lower)) {
-      return "Sounds good — just let me know whenever you're ready for the next step.";
-    }
-    if (/\b(?:who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+do)\b/i.test(lower)) {
-      return (
-        "I'm **PrismBot 2.0**, PrismChat's independent built-in AI.\n\n" +
-        '- **Data & Files**: Deep CSV/JSON profiling, chart recommendations, outliers, correlations, code review, and log clustering.\n' +
-        '- **Math & Logic**: Equations, calculus/trig expressions, unit conversions, percentages, finance, and dates.\n' +
-        '- **Reasoning & Writing**: Comparisons, pros/cons, step-by-step plans, drafts, and explanations.\n' +
-        '- **Upgradable**: Enable **🌐 Internet** for live web search, or turn on **Desktop WebGPU (`DeepSeek-R1-Distill-Qwen`)** in Settings for full neural Chain-of-Thought reasoning.'
-      );
-    }
-    if (/\btell\s+(?:me\s+)?a\s+joke\b/i.test(lower)) {
-      return "Why do programmers prefer dark mode?\n\nBecause light attracts bugs!";
-    }
-
-    // 2. Context-aware follow-ups ("tell me more", "elaborate", "why?", "give me an example")
-    if (lastBot && /^(?:tell\s+me\s+more|elaborate|go\s+on|expand\s+on\s+that|why\??|give\s+me\s+an\s+example|can\s+you\s+explain\s+more)\b/i.test(lower)) {
-      const topic = lastUser ? lastUser.slice(0, 80) : 'the previous topic';
-      return (
-        `### Diving Deeper into ${topic}\n\n` +
-        '1. **Core Mechanism**: Focus on the main driver—what actually changes the outcome most.\n' +
-        '2. **Practical Example**: Test the idea on one small, concrete case first to see how the trade-offs behave in practice.\n' +
-        '3. **Common Pitfall**: Watch out for edge cases or hidden assumptions that only show up at scale.\n\n' +
-        '*Which part would you like to zoom in on—the practical example, the trade-offs, or step-by-step execution?*'
-      );
-    }
-
-    // 3. Inline Rewrite / Polish / Summarize
-    const rewriteM = raw.match(/^(?:rewrite|improve|polish|clean\s+up|make\s+(?:this|it)\s+(?:more\s+)?(?:professional|concise|casual|friendly))\s*[:\n]\s*([\s\S]+)$/i);
-    if (rewriteM) {
-      const body = rewriteM[1].trim().replace(/\s+/g, ' ');
-      const sentences = body.split(/(?<=[.!?])\s+/).filter(Boolean);
-      const polished = sentences.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' ');
-      return `### ✍️ Polished Version\n\n${polished}${/[.!?]$/.test(polished) ? '' : '.'}`;
-    }
-
-    // 4. Pros & Cons / Decision Analysis ("pros and cons of X", "should I X", "is X worth it")
-    const prosConsM =
-      raw.match(/\bpros\s+and\s+cons\s+(?:of\s+)?(.+?)(?:\?|$)/i) ||
-      raw.match(/\b(?:is|are)\s+(.+?)\s+worth\s+it(?:\?|$)/i) ||
-      raw.match(/\bshould\s+i\s+(.+?)(?:\?|$)/i);
-    if (prosConsM) {
-      const subject = prosConsM[1].trim().replace(/[?.!]+$/, '');
-      return (
-        `### ⚖️ Evaluating: **${subject}**\n\n` +
-        `**Key Advantages (Pros):**\n` +
-        `- **Direct upside:** Moves you closer to the primary goal if ${subject} aligns with your main constraint.\n` +
-        `- **Leverage:** Can save time or unlock capabilities you wouldn't otherwise have.\n\n` +
-        `**Trade-offs & Risks (Cons):**\n` +
-        `- **Cost & commitment:** Weigh the upfront time, money, and ongoing maintenance.\n` +
-        `- **Opportunity cost:** Consider what simpler or cheaper alternative you'd be giving up.\n\n` +
-        `**Decision Rule:** Go with **${subject}** if the upside outweighs the switching/maintenance cost over your next 3–6 months; otherwise start with a low-risk test first.`
-      );
-    }
-
-    // 5. Open-ended "How to / Best way to / Prepare for"
-    const howToM = raw.match(/^(?:how\s+(?:do\s+i|to|can\s+i)|what(?:'s|\s+is)\s+the\s+best\s+way\s+to)\s+(.+?)(?:\?|$)/i);
-    if (howToM) {
-      const goal = howToM[1].trim().replace(/[?.!]+$/, '');
-      return (
-        `### 🎯 How to ${goal.charAt(0).toUpperCase() + goal.slice(1)}\n\n` +
-        `1. **Clarify the target:** Define what "done" or success looks like for **${goal}** before starting.\n` +
-        `2. **Break it into small milestones:** Tackle the highest-impact piece first so you get early feedback.\n` +
-        `3. **Execute & verify:** Apply a concrete checklist or test as you go rather than waiting until the end.\n` +
-        `4. **Refine:** Review what worked, trim friction, and iterate.\n\n` +
-        `*Share your current starting point or constraints and I'll tailor these steps specifically to you.*`
-      );
-    }
-
-    // 6. Concise, honest fallback for open-world queries not covered offline
-    return (
-      `I don't have enough verified offline data on **"${raw.slice(0, 80)}${raw.length > 80 ? '…' : ''}"** to give you a confident answer.\n\n` +
-      `${internetEnabled ? 'Try rephrasing with more specific keywords, or enable' : 'Check **🌐 Internet** for live context-aware web search, or enable'} **Desktop WebGPU (\`DeepSeek-R1-Distill-Qwen\`)** in Settings for full neural reasoning.`
-    );
-  }
-
   // -------------------- Independent PrismBot Stream Runner --------------------
   async function runChatStream({ chat, assistantMsg, signal, runtime }) {
     const history = chat.messages.slice(0, -1);
@@ -3805,33 +3339,32 @@
       runtime.updateStreamingMessageDOM(assistantMsg);
     };
 
-    const streamBuiltInText = async (replyText) => {
-      assistantMsg.prismbotBrain = 'builtin';
-      assistantMsg.prismbotModel = 'PrismBot 2.0';
-      runtime.markThinkingDone(assistantMsg);
-      for (const tok of replyText.split(/(\s+)/)) {
-        if (signal.aborted) break;
-        assistantMsg.text += tok;
-        runtime.updateStreamingMessageDOM(assistantMsg);
-        await new Promise((r) => setTimeout(r, 8));
+    const emitImmediateText = (replyText) => {
+      if (signal?.aborted) {
+        runtime.markThinkingDone(assistantMsg);
+        return;
       }
+      assistantMsg.prismbotBrain = 'builtin';
+      assistantMsg.prismbotModel = 'PrismBot 2.0 (Tools)';
+      runtime.markThinkingDone(assistantMsg);
+      assistantMsg.text = replyText;
+      runtime.updateStreamingMessageDOM(assistantMsg);
     };
 
     logThought(`1. PrismBot 2.0 analyzing request${internetEnabled ? ' (Internet enabled)' : ''}...`);
 
-    // Handle in-chat training: "remember that ..." / "learn that ..."
+    // 1. Explicit Memory & History Commands
     const learnMatch = userText.match(/^(?:remember|learn)\s+(?:that\s+)?(.{4,260})$/i);
     if (learnMatch) {
       const fact = learnMatch[1].trim();
       saveLearnedFact(fact);
       logThought(`2. Saved new training fact: "${fact}"`);
-      await streamBuiltInText(
+      emitImmediateText(
         `Got it — I've learned that:\n> **${fact}**\n\nI will remember and apply this in future conversations.`
       );
       return;
     }
 
-    // Handle "forget ..."
     const forgetMatch = userText.match(/^forget\s+(?:about\s+|that\s+)?(.{2,120})$/i);
     if (forgetMatch) {
       const target = forgetMatch[1].trim().toLowerCase();
@@ -3844,7 +3377,7 @@
         }
       }
       logThought(`2. Removed ${removed.length} matching fact(s).`);
-      await streamBuiltInText(
+      emitImmediateText(
         removed.length > 0
           ? `Forgot ${removed.length} memory item(s):\n${removed.map((r) => `- ~~${r}~~`).join('\n')}`
           : `I didn't find any saved memory matching **"${forgetMatch[1].trim()}"**.`
@@ -3854,21 +3387,20 @@
 
     const sessionFacts = extractSessionFacts(history);
 
-    // Handle memory recall: "what is my name", "what do you remember", "show memory"
     if (/^(?:what\s+(?:is\s+my\s+name|do\s+you\s+(?:remember|know\s+about\s+me))|show\s+memory)\b/i.test(userText)) {
       const learned = loadLearnedFacts();
       const dotMem = Array.isArray(runtime.dotMemory) ? runtime.dotMemory.map((m) => m.text).filter(Boolean) : [];
       const all = [...sessionFacts, ...learned, ...dotMem];
       if (/what\s+is\s+my\s+name/i.test(userText)) {
         const nameFact = all.find((f) => /name is/i.test(f));
-        await streamBuiltInText(
+        emitImmediateText(
           nameFact
             ? `From our conversation: **${nameFact.replace(/^User's name is\s+/i, 'Your name is ')}**.`
             : "I don't know your name yet — tell me (`my name is ...` or `remember that my name is ...`) and I'll remember it!"
         );
         return;
       }
-      await streamBuiltInText(
+      emitImmediateText(
         all.length > 0
           ? `### 🧠 What I Remember\n\n${all.slice(0, 12).map((f) => `- ${f}`).join('\n')}`
           : 'No saved memories yet. Say `remember that ...` anytime to teach me!'
@@ -3876,6 +3408,13 @@
       return;
     }
 
+    if (/\bwhat\s+did\s+i\s+(?:just\s+)?ask\b/i.test(userText)) {
+      const prevUser = [...history].reverse().find((m) => m.role === 'user' && m.text !== userText)?.text || '';
+      emitImmediateText(prevUser ? `Your previous message was:\n> ${prevUser}` : 'This is your first message in this conversation.');
+      return;
+    }
+
+    // 2. Deterministic Grounding: Memory, Math/Tools, Utilities, File Intelligence & Optional Live Web Search
     const matchedMemory = findMatchingMemory(userText, prefs, runtime.dotMemory || [], sessionFacts);
     if (matchedMemory.length > 0) {
       logThought(`2. Retrieved ${matchedMemory.length} matching memory/rule(s).`);
@@ -3885,23 +3424,59 @@
     localTools.forEach((t) => logThought(`• Tool [${t.tool}] → ${t.result}`));
 
     const textUtilOut = tryTextUtility(userText);
-    const attachmentReports = await inspectAttachments(history, userText, logThought);
+    const attachmentReports = await inspectAttachments(history, userText, logThought, {
+      signal,
+      allowServerParse: Boolean(runtime.settings?.prismbotAllowServerParse === true),
+      maxCsvRows: runtime.settings?.prismbotMaxCsvRows,
+    });
+    if (signal?.aborted) {
+      runtime.markThinkingDone(assistantMsg);
+      return;
+    }
     if (attachmentReports.length > 0) {
       logThought(`• Analyzed ${attachmentReports.length} attached file(s) locally.`);
     }
 
     const navIntent = detectNavigationIntent(userText);
-    await ensureDatasetPackLoaded();
-    const datasetExemplars = retrieveDatasetExemplars(userText, 3);
-    if (datasetExemplars.length > 0) {
-      logThought(`• Retrieved ${datasetExemplars.length} dataset reasoning exemplar(s) (top score ${datasetExemplars[0].score.toFixed(2)}).`);
-    }
+    const datasetExemplars = retrieveDatasetExemplars(userText, 2);
+
+    const priorHistory = lastUserMsg ? history.filter((m) => m !== lastUserMsg) : history;
+    const routerApi = typeof window !== 'undefined' ? window.PrismBotRouter : null;
+    const route = routerApi
+      ? routerApi.routeTask({
+          userText,
+          history: priorHistory,
+          attachments: lastUserMsg?.attachments || [],
+          localTools,
+          textUtilOut,
+          attachmentReports,
+          internetEnabled,
+        })
+      : {
+          intent: attachmentReports.length > 0 ? 'document_analysis' : 'general',
+          complexity: 'medium',
+          strategy: 'neural_fast',
+          skipModel: false,
+          taskTier: detectTaskTier(userText, attachmentReports),
+          modelTaskType: 'general',
+          needsWebSearch: internetEnabled,
+          contextInherited: false,
+          suggestedTemperature: 0.6,
+        };
+    assistantMsg.prismbotRoute = route;
+    logThought(
+      `• Router: intent=${route.intent} (${route.complexity}${route.contextInherited ? ', context-inherited' : ''}) → ${route.strategy}`
+    );
 
     let webData = null;
     let navBlockedNotice = '';
-    if (internetEnabled) {
+    if (internetEnabled && (navIntent.explicitNav || route.needsWebSearch)) {
       logThought(navIntent.url ? `3. Navigating to ${navIntent.url}...` : '3. Searching the live web with conversation context...');
       webData = await runWebNavigation(userText, signal, history);
+      if (signal?.aborted) {
+        runtime.markThinkingDone(assistantMsg);
+        return;
+      }
       if (webData?.sources?.length > 0) {
         assistantMsg.sources = webData.sources;
         logThought(`   Loaded ${webData.sources.length} web source(s)${webData.pageLinks?.length ? ` and ${webData.pageLinks.length} navigable link(s)` : ''}.`);
@@ -3913,11 +3488,93 @@
         '🌐 **Internet access is currently unchecked.** Check the **🌐 Internet** box in the composer toolbar below if you want me to search the web or navigate to that page.';
     }
 
-    const sections = [];
-    updateRollingSummary(chat);
+    const contextApi = typeof window !== 'undefined' ? window.PrismBotContext : null;
+    const contextBundle = contextApi
+      ? contextApi.assembleConversationContext(chat, userText, { route })
+      : null;
+    if (contextBundle) {
+      assistantMsg.prismbotContext = {
+        intentShifted: contextBundle.intentShifted,
+        resolved: contextBundle.resolvedUserText !== userText,
+        activeInstructions: contextBundle.activeInstructions.length,
+        isCorrection: Boolean(contextBundle.latestCorrection?.isCorrection),
+      };
+      if (contextBundle.processedDelta > 0) {
+        logThought(`• Context: incrementally summarized ${contextBundle.processedDelta} older message(s).`);
+      }
+      if (contextBundle.activeInstructions.length > 0) {
+        logThought(`• Context: retaining ${contextBundle.activeInstructions.length} active user instruction(s).`);
+      }
+    } else {
+      updateRollingSummary(chat);
+    }
 
-    if (!navBlockedNotice) {
-      const taskTier = detectTaskTier(userText, attachmentReports);
+    // 3. Prioritize Genuine Language Model Inference (unless deterministic tool already satisfied the request)
+    if (!navBlockedNotice && (!route.skipModel || Boolean(runtime.webLlmEngine))) {
+      const taskTier = route.taskTier || detectTaskTier(userText, attachmentReports);
+      const reasoningApi = typeof window !== 'undefined' ? window.PrismBotReasoning : null;
+      const reasoningPlan = reasoningApi
+        ? reasoningApi.planReasoning({
+            userText,
+            route,
+            mode: runtime.settings?.prismbotThinkingMode || 'balanced',
+          })
+        : null;
+      if (reasoningPlan) {
+        assistantMsg.prismbotReasoning = reasoningPlan;
+        logThought(
+          `• Reasoning: mode=${reasoningPlan.budget.mode} (effective=${reasoningPlan.budget.effectiveMode}, maxTurns=${reasoningPlan.budget.maxTurns}, verify=${reasoningPlan.budget.verify})`
+        );
+      }
+
+      const ragApi = typeof window !== 'undefined' ? window.PrismBotRAG : null;
+      let ragResult = null;
+      if (ragApi) {
+        const ragChatId = chat?.id || 'default_chat';
+        for (const att of lastUserMsg?.attachments || []) {
+          if (att?.text) {
+            ragApi.indexDocument({
+              id: att.id || att.name || `att_${Date.now()}`,
+              chatId: ragChatId,
+              title: att.name || 'Attached Document',
+              text: att.text,
+              sourceType: 'user_document',
+            });
+          }
+        }
+        const webChunks =
+          internetEnabled && webData
+            ? [
+                ...(webData.pageExcerpt
+                  ? [{ docId: 'web_page', title: webData.pageTitle || 'Visited Page', url: webData.visitedUrl || webData.pageUrl || '', text: webData.pageExcerpt }]
+                  : []),
+                ...(webData.results || []).slice(0, 3).map((r, i) => ({
+                  docId: `web_res_${i}`,
+                  title: r.title || r.url,
+                  url: r.url || '',
+                  text: r.snippet || '',
+                })),
+              ]
+            : [];
+        ragResult = ragApi.retrieve(contextBundle?.resolvedUserText || userText, {
+          topK: 4,
+          maxChars: 1400,
+          includeWebChunks: webChunks,
+          chatId: ragChatId,
+        });
+        assistantMsg.prismbotRag = {
+          chunkCount: ragResult.chunks.length,
+          confidence: ragResult.confidence,
+          conflictCount: ragResult.conflicts.length,
+          sources: ragResult.sources,
+        };
+        if (ragResult.chunks.length > 0) {
+          logThought(
+            `• RAG: retrieved ${ragResult.chunks.length} chunk(s) (confidence=${ragResult.confidence}${ragResult.conflicts.length ? `, conflicts=${ragResult.conflicts.length}` : ''}).`
+          );
+        }
+      }
+
       const groundedSystemPrompt = buildGroundedSystemPrompt(
         runtime,
         prefs,
@@ -3925,14 +3582,20 @@
         localTools,
         attachmentReports,
         webData,
-        chat.prismbotSummary || '',
+        contextBundle?.rollingSummary ?? (chat.prismbotSummary || ''),
         internetEnabled,
         sessionFacts,
-        datasetExemplars
+        datasetExemplars,
+        reasoningPlan,
+        contextBundle,
+        ragResult
       );
 
-      if (runtime.settings && runtime.settings.prismbotWebGpu === true && isDesktopWebGpuEligible()) {
-        const webGpuOk = await streamDesktopWebGpu({
+      if (
+        runtime.webLlmEngine ||
+        (runtime.settings && (runtime.settings.prismbotWebGpu === true || runtime.settings.prismbotBrowserWasm === true))
+      ) {
+        const localRes = await streamDesktopWebGpu({
           chat,
           assistantMsg,
           signal,
@@ -3940,29 +3603,28 @@
           systemPrompt: groundedSystemPrompt,
           logThought,
           internetEnabled,
+          taskTier,
+          route,
+          reasoningPlan,
+          localTools,
+          webData,
+          attachmentReports,
+          contextBundle,
         });
-        if (webGpuOk) {
+        if (localRes?.aborted || signal?.aborted) {
+          runtime.markThinkingDone(assistantMsg);
+          return;
+        }
+        if (localRes?.ok) {
           runtime.markThinkingDone(assistantMsg);
           return;
         }
       }
 
-      const serverOk = await streamServerOpenWeights({
-        chat,
-        assistantMsg,
-        signal,
-        runtime,
-        systemPrompt: groundedSystemPrompt,
-        logThought,
-        taskTier,
-        internetEnabled,
-      });
-      if (serverOk) {
-        runtime.markThinkingDone(assistantMsg);
-        return;
-      }
     }
 
+    // 4. Verified Deterministic Tool / File / Web Outputs (no scripted templates or fake streaming)
+    const sections = [];
     if (localTools.length > 0) {
       sections.push(localTools.map((t) => `**${t.tool}:** \`${t.result}\``).join('\n\n'));
     }
@@ -3978,82 +3640,59 @@
       sections.push(navBlockedNotice);
     }
 
-    const domainAnswer =
-      tryConceptOrComparison(userText, prefs) ||
-      tryCodingAnswer(userText, prefs) ||
-      tryWritingOrFollowUp(userText, history, prefs);
-
-    if (domainAnswer && (!webData || (!webData.pageExcerpt && !webData.wikiSummary))) {
-      sections.push(domainAnswer);
-    }
-
-    if (sections.length === 0 && datasetExemplars.length > 0 && datasetExemplars[0].score >= 0.42) {
-      const topEx = datasetExemplars[0];
-      if (topEx.thought) {
-        logThought(`• Dataset Reasoning Trace:\n${topEx.thought.slice(0, 800)}`);
-      }
-      sections.push(topEx.a);
-    }
-
-    if (matchedMemory.length > 0 && sections.length === 0) {
-      sections.push('**From your PrismBot Training & Memory:**\n' + matchedMemory.map((m) => `- ${m}`).join('\n'));
-    }
-
-    // Acknowledge natural user introductions/facts if nothing else matched
     if (sections.length === 0 && sessionFacts.length > 0 && /\b(my name is|i am|i'm|i prefer|i use|working on)\b/i.test(userText)) {
-      sections.push(`Got it! Noted for our conversation:\n${sessionFacts.slice(-2).map((f) => `- ${f}`).join('\n')}`);
+      sections.push(`Got it — noted for our conversation:\n${sessionFacts.slice(-2).map((f) => `- ${f}`).join('\n')}`);
     }
 
     if (sections.length === 0) {
-      sections.push(synthesizeGeneralAnswer(userText, history, prefs, sessionFacts, internetEnabled, logThought));
+      sections.push('No browser language model is active. Enable a local model in Settings for open-ended questions. Calculations and file analysis are available now.');
     }
 
-    await streamBuiltInText(sections.join('\n\n'));
+    emitImmediateText(sections.join('\n\n'));
   }
 
-  // -------------------- Desktop WebGPU & Server Open-Weights Agentic Pipeline --------------------
-  let webLlmEngine = null;
-  let webLlmModelId = '';
-  let webLlmStatus = {
-    loading: false,
-    loaded: false,
-    progress: 0,
-    text: '',
-    modelId: '',
-  };
-
-  function emitWebGpuStatus(patch) {
-    webLlmStatus = { ...webLlmStatus, ...patch };
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new CustomEvent('prismbot:webgpu-progress', { detail: { ...webLlmStatus } }));
+  // -------------------- Browser inference --------------------
+  function getInferenceApi() {
+    if (typeof window !== 'undefined' && window.PrismBotInference) {
+      return window.PrismBotInference;
     }
+    if (typeof require === 'function') {
+      try {
+        return require('./prismbot-inference.js');
+      } catch {}
+    }
+    return null;
   }
 
   function getDesktopWebGpuStatus() {
-    return { ...webLlmStatus };
+    const inferenceApi = getInferenceApi();
+    if (inferenceApi && typeof inferenceApi.getStatus === 'function') {
+      return inferenceApi.getStatus();
+    }
+    return {
+      loading: false,
+      loaded: false,
+      progress: 0,
+      text: '',
+      modelId: '',
+      backend: '',
+    };
   }
 
   async function unloadDesktopWebGpu() {
-    try {
-      if (webLlmEngine && typeof webLlmEngine.unload === 'function') {
-        await webLlmEngine.unload();
-      }
-    } catch {}
-    webLlmEngine = null;
-    webLlmModelId = '';
-    emitWebGpuStatus({ loading: false, loaded: false, progress: 0, text: 'Unloaded', modelId: '' });
+    const inferenceApi = getInferenceApi();
+    if (inferenceApi && typeof inferenceApi.unload === 'function') {
+      await inferenceApi.unload();
+    }
   }
 
   function isDesktopWebGpuEligible() {
-    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-    if (!navigator.gpu) return false;
-    const ua = navigator.userAgent || '';
-    if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return false;
-    if (navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua)) return false;
-    if (window.matchMedia && (window.matchMedia('(max-width: 768px)').matches || window.matchMedia('(pointer: coarse)').matches)) {
-      return false;
-    }
-    return true;
+    if (typeof navigator === 'undefined') return false;
+    return Boolean(navigator.gpu);
+  }
+
+  function isLocalInferenceEligible() {
+    return isDesktopWebGpuEligible() || typeof WebAssembly === 'object';
   }
 
   function detectTaskTier(userText, attachmentReports) {
@@ -4067,7 +3706,6 @@
 
   // -------------------- Dataset Pack & Streaming <think> Parser --------------------
   let datasetPack = [];
-  let datasetPackAttempted = false;
 
   function loadDatasetPack(entries) {
     if (!Array.isArray(entries)) return 0;
@@ -4079,24 +3717,10 @@
         a: e.a.trim(),
         tags: Array.isArray(e.tags) ? e.tags : [],
       }));
-    datasetPackAttempted = true;
     return datasetPack.length;
   }
 
   function getDatasetPackCount() {
-    return datasetPack.length;
-  }
-
-  async function ensureDatasetPackLoaded() {
-    if (datasetPackAttempted || datasetPack.length > 0) return datasetPack.length;
-    datasetPackAttempted = true;
-    try {
-      const resp = await fetch('/prismbot-dataset-pack.json');
-      if (resp && resp.ok) {
-        const data = await resp.json();
-        return loadDatasetPack(data);
-      }
-    } catch {}
     return datasetPack.length;
   }
 
@@ -4161,8 +3785,14 @@
       },
       end() {
         if (!pending) return;
-        if (inThink) onThought(pending);
-        else onText(pending);
+        const lowerPending = pending.toLowerCase();
+        if (inThink) {
+          if (!'</think>'.startsWith(lowerPending)) {
+            onThought(pending);
+          }
+        } else if (!'<think>'.startsWith(lowerPending) && !'</think>'.startsWith(lowerPending)) {
+          onText(pending);
+        }
         pending = '';
       },
     };
@@ -4178,7 +3808,10 @@
     rollingSummary = '',
     internetEnabled = false,
     sessionFacts = [],
-    datasetExemplars = []
+    datasetExemplars = [],
+    reasoningPlan = null,
+    contextBundle = null,
+    ragResult = null
   ) {
     const parts = [
       'You are PrismBot 2.0, an independent, accurate, and helpful AI assistant built into PrismChat (separate from Gemini). Ground your answers in the provided tool results, file analyses, and web sources.',
@@ -4208,7 +3841,10 @@
       );
     }
     if (localTools.length > 0) {
-      parts.push('Local Tool Results (verified):\n' + localTools.map((t) => `- ${t.tool}: ${t.result}`).join('\n'));
+      parts.push(
+        'Local Tool Results (verified — explain clearly without changing any verified numerical values, and separate assumptions from computed quantities):\n' +
+          localTools.map((t) => `- ${t.tool}: ${t.result}`).join('\n')
+      );
     }
     if (attachmentReports.length > 0) {
       parts.push('Attached File Analysis:\n' + attachmentReports.join('\n\n').slice(0, 7500));
@@ -4229,17 +3865,62 @@
       }
       parts.push('Live Web Context:\n' + webParts.join('\n\n'));
     }
-    const toolLines = [
-      '<tool name="calc">expression</tool>',
-      '<tool name="solve">equation</tool>',
-      '<tool name="convert">10 km to miles</tool>',
-      '<tool name="save_memory">fact</tool>',
-    ];
-    if (internetEnabled) {
-      toolLines.unshift('<tool name="web_search">query</tool>', '<tool name="open_url">https://...</tool>');
+    const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
+    if (toolsApi && typeof toolsApi.buildToolPromptSpec === 'function') {
+      parts.push(toolsApi.buildToolPromptSpec(internetEnabled));
+    } else {
+      const toolLines = [
+        '<tool name="calc">expression</tool>',
+        '<tool name="solve">equation</tool>',
+        '<tool name="convert">10 km to miles</tool>',
+        '<tool name="save_memory">fact</tool>',
+      ];
+      if (internetEnabled) {
+        toolLines.unshift('<tool name="web_search">query</tool>', '<tool name="open_url">https://...</tool>');
+      }
+      parts.push(
+        `Optional Tool Calling: Only if you need extra data you don't have yet, output tool tag(s) by themselves: ${toolLines.join(' or ')}. Otherwise answer directly.`
+      );
+    }
+    if (contextBundle?.codingContext && (contextBundle.codingContext.language || contextBundle.codingContext.interfaces?.length || contextBundle.codingContext.constraints?.length)) {
+      const cc = contextBundle.codingContext;
+      const ccLines = [];
+      if (cc.language) ccLines.push(`- Target language: ${cc.language}`);
+      if (cc.interfaces?.length) ccLines.push(`- Preserve interfaces/signatures: ${cc.interfaces.join('; ')}`);
+      if (cc.constraints?.length) ccLines.push(`- Constraints: ${cc.constraints.join('; ')}`);
+      ccLines.push('- For debugging tasks, state root cause and minimal fix. Never claim to have executed generated code.');
+      parts.push('Coding Context & Constraints:\n' + ccLines.join('\n'));
+    }
+    if (contextBundle?.activeInstructions?.length > 0) {
+      parts.push(
+        'Active User Instructions (Follow Strictly):\n' +
+          contextBundle.activeInstructions.map((inst) => `- ${inst}`).join('\n')
+      );
+    }
+    if (contextBundle?.corrections?.length > 0) {
+      parts.push(
+        'User Corrections (Honor Strictly):\n' +
+          contextBundle.corrections.map((c) => `- ${c.raw}`).join('\n')
+      );
+    }
+    if (contextBundle?.retrievedMessages?.length > 0) {
+      parts.push(
+        'Relevant Earlier Turns:\n' +
+          contextBundle.retrievedMessages.map((m) => `- ${m.role}: ${m.text}`).join('\n')
+      );
+    }
+    if (ragResult?.promptContext) {
+      parts.push(ragResult.promptContext);
+    }
+    if (reasoningPlan?.promptGuidance) {
+      parts.push(reasoningPlan.promptGuidance);
     }
     parts.push(
-      `Optional Tool Calling: Only if you need extra data you don't have yet, output tool tag(s) by themselves: ${toolLines.join(' or ')}. Otherwise answer directly.`
+      'Response Style & Quality:\n' +
+        '- Respond directly without filler preambles ("Certainly!", "Great question!", "To determine...").\n' +
+        '- If the user specifies a strict output format (e.g., one word, one integer, JSON only, exact list), output ONLY that format with no extra prose.\n' +
+        '- If the user corrects an earlier point, briefly acknowledge and give the corrected answer directly.\n' +
+        '- Match requested creative tone and constraints without meta-commentary.'
     );
     return parts.join('\n\n');
   }
@@ -4257,7 +3938,113 @@
     return out;
   }
 
-  async function executeModelToolCall(rawOutput, internetEnabled, assistantMsg, signal, logThought) {
+  async function executeModelToolCall(rawOutput, internetEnabled, assistantMsg, signal, logThought, workflowState = null, chat = null) {
+    const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
+    if (toolsApi) {
+      const calls = toolsApi.parseToolCalls(rawOutput);
+      if (!calls.length) return null;
+
+      const latestCsvText = (() => {
+        const msgs = chat?.messages || [];
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          const atts = msgs[i]?.attachments || [];
+          for (const att of atts) {
+            if (att?.text && (att.type === 'text/csv' || /\.csv$/i.test(att.name || '') || att.text.includes(','))) {
+              return att.text;
+            }
+          }
+        }
+        return '';
+      })();
+
+      const handlers = {
+        calc: ({ expression }) => {
+          const val = evaluateMathExpression(expression);
+          return val !== null
+            ? { ok: true, result: val, summary: `calc("${expression}") = ${val}` }
+            : { ok: false, error: `Could not evaluate "${expression}".` };
+        },
+        solve: ({ equation }) => {
+          const res = solveEquation(equation);
+          return res
+            ? { ok: true, result: res.solution, summary: `${res.solution} (${res.steps})` }
+            : { ok: false, error: `Could not solve "${equation}".` };
+        },
+        convert: ({ value, from, to, query }) => {
+          let res = null;
+          if (value !== undefined && from && to) {
+            res = convertSingleUnit(value, from, to);
+          } else if (query) {
+            const cm = query.match(/(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z/]+)\s+(?:to|in|into|as)\s+°?\s*([a-zA-Z/]+)/i);
+            if (cm) res = convertSingleUnit(Number(cm[1]), cm[2], cm[3]);
+          }
+          return res
+            ? { ok: true, result: res, summary: res }
+            : { ok: false, error: `Unsupported conversion "${query || `${value} ${from} to ${to}`}".` };
+        },
+        data_analyze: (args) => {
+          const csvSource = args.data || latestCsvText;
+          return toolsApi.analyzeCsvData(csvSource, args);
+        },
+        save_memory: ({ fact }, ctx) => {
+          if (ctx?.signal?.aborted || ctx?.isCancelled?.()) {
+            return { ok: false, error: 'Cancelled' };
+          }
+          saveLearnedFact(fact);
+          return { ok: true, result: fact, summary: `Saved "${fact}".` };
+        },
+        web_search: async ({ query }, ctx) => {
+          const activeSignal = ctx?.signal || signal;
+          const navData = await runWebNavigation(`search for ${query}`, activeSignal);
+          if (ctx?.signal?.aborted || ctx?.isCancelled?.()) {
+            return { ok: false, error: 'Cancelled' };
+          }
+          if (navData?.sources?.length > 0) {
+            assistantMsg.sources = mergeSources(assistantMsg.sources, navData.sources);
+          }
+          const parts = [];
+          if (navData?.results?.length > 0) {
+            parts.push(
+              'Results:\n' +
+                navData.results.slice(0, 4).map((r, i) => `[${i + 1}] ${r.title} (${r.url}): ${r.snippet || ''}`).join('\n')
+            );
+          }
+          return parts.length
+            ? { ok: true, result: parts.join('\n\n'), summary: parts.join('\n\n') }
+            : { ok: false, error: `No search results for "${query}".` };
+        },
+        open_url: async ({ url }, ctx) => {
+          const activeSignal = ctx?.signal || signal;
+          const navData = await runWebNavigation(`open ${url}`, activeSignal);
+          if (ctx?.signal?.aborted || ctx?.isCancelled?.()) {
+            return { ok: false, error: 'Cancelled' };
+          }
+          if (navData?.sources?.length > 0) {
+            assistantMsg.sources = mergeSources(assistantMsg.sources, navData.sources);
+          }
+          const parts = [];
+          const visited = navData?.visitedUrl || navData?.pageUrl || '';
+          if (navData?.pageTitle || visited) parts.push(`Page: ${navData.pageTitle || ''} (${visited})`);
+          if (navData?.pageExcerpt) parts.push(`Excerpt:\n${navData.pageExcerpt.slice(0, 2200)}`);
+          return parts.length
+            ? { ok: true, result: parts.join('\n\n'), summary: parts.join('\n\n') }
+            : { ok: false, error: `No content loaded from "${url}".` };
+        },
+      };
+
+      const wf = await toolsApi.executeToolWorkflow(calls, {
+        handlers,
+        internetEnabled,
+        signal,
+        maxCallsPerTurn: 3,
+        maxTotalCalls: 6,
+        workflowState,
+        logThought,
+      });
+      if (wf.aborted || signal?.aborted) return null;
+      return wf.observationText || null;
+    }
+
     const regex = /<tool\s+name=["'](web_search|open_url|calc|solve|convert|save_memory)["']\s*>([\s\S]*?)<\/tool>/gi;
     const matches = [...String(rawOutput || '').matchAll(regex)];
     if (!matches.length) return null;
@@ -4312,217 +4099,272 @@
     return observations.length ? observations.join('\n\n') : null;
   }
 
-  async function streamDesktopWebGpu({ chat, assistantMsg, signal, runtime, systemPrompt, logThought, internetEnabled = false }) {
-    if (!isDesktopWebGpuEligible()) return false;
-    const targetModel = runtime.settings?.prismbotWebGpuModel || 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC';
-    try {
-      logThought(`4. Starting desktop WebGPU model (${targetModel})...`);
-      emitWebGpuStatus({ loading: true, loaded: false, progress: 0, text: `Loading ${targetModel}...`, modelId: targetModel });
-      const webllm = await import('https://esm.run/@mlc-ai/web-llm');
-      if (signal.aborted) return true;
-
-      if (!webLlmEngine || webLlmModelId !== targetModel) {
-        let lastPct = -1;
-        webLlmEngine = await webllm.CreateMLCEngine(targetModel, {
-          initProgressCallback: (report) => {
-            const pct = Math.round((report.progress || 0) * 100);
-            emitWebGpuStatus({
-              loading: pct < 100,
-              loaded: pct >= 100,
-              progress: pct,
-              text: report.text || `${pct}%`,
-              modelId: targetModel,
-            });
-            if (pct !== lastPct && (pct % 10 === 0 || pct === 100)) {
-              lastPct = pct;
-              logThought(`   WebGPU model: ${report.text || `${pct}%`}`);
-            }
-          },
-        });
-        webLlmModelId = targetModel;
-      }
-      emitWebGpuStatus({ loading: false, loaded: true, progress: 100, text: `Ready (${targetModel})`, modelId: targetModel });
-
-      if (signal.aborted) return true;
-      const turnMessages = [{ role: 'system', content: systemPrompt }];
-      for (const m of (chat.messages || []).slice(-12)) {
-        if (!m || m.id === assistantMsg.id) continue;
-        const text = (m.text || '').trim();
-        if (!text) continue;
-        turnMessages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: text });
-      }
-
-      assistantMsg.prismbotBrain = 'webgpu';
-      assistantMsg.prismbotModel = targetModel;
-
-      for (let turn = 0; turn < 2; turn++) {
-        let turnText = '';
-        const chunks = await webLlmEngine.chat.completions.create({
-          messages: turnMessages,
-          temperature: runtime.settings?.temperature ?? 0.6,
-          stream: true,
-        });
-
-        let thoughtStarted = false;
-        const parser = createThinkTagParser(
-          (thoughtChunk) => {
-            if (runtime.showThinking) {
-              if (!thoughtStarted) {
-                thoughtStarted = true;
-                runtime.appendThoughtChunk(assistantMsg, '\n');
-              }
-              runtime.appendThoughtChunk(assistantMsg, thoughtChunk);
-              runtime.updateStreamingMessageDOM(assistantMsg);
-            }
-          },
-          (textChunk) => {
-            turnText += textChunk;
-            if (!turnText.trimStart().startsWith('<tool')) {
-              if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
-              assistantMsg.text = turnText;
-              runtime.updateStreamingMessageDOM(assistantMsg);
-            }
-          }
-        );
-
-        for await (const chunk of chunks) {
-          if (signal.aborted) break;
-          const delta = chunk.choices?.[0]?.delta?.content || '';
-          if (delta) parser.push(delta);
-        }
-        parser.end();
-        runtime.markThinkingDone(assistantMsg);
-        if (signal.aborted) return true;
-
-        const obs = turn === 0 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought) : null;
-        if (obs) {
-          assistantMsg.text = '';
-          runtime.updateStreamingMessageDOM(assistantMsg);
-          turnMessages.push({ role: 'assistant', content: turnText });
-          turnMessages.push({ role: 'user', content: `Tool observation:\n${obs}\n\nNow write your final answer.` });
-          continue;
-        }
-        assistantMsg.text = turnText;
-        runtime.updateStreamingMessageDOM(assistantMsg);
-        break;
-      }
-      return Boolean(assistantMsg.text.trim()) || signal.aborted;
-    } catch (err) {
-      emitWebGpuStatus({ loading: false, loaded: Boolean(webLlmEngine), progress: webLlmEngine ? 100 : 0, text: err?.message || 'WebGPU error', modelId: webLlmModelId });
-      logThought(`   Desktop WebGPU unavailable (${err?.message || err}), falling back...`);
-      return false;
-    }
-  }
-
-  async function streamServerOpenWeights({
+  async function streamDesktopWebGpu({
     chat,
     assistantMsg,
     signal,
     runtime,
     systemPrompt,
     logThought,
-    taskTier = 'fast',
     internetEnabled = false,
+    taskTier = 'fast',
+    route = null,
+    reasoningPlan = null,
+    localTools = [],
+    webData = null,
+    attachmentReports = [],
+    contextBundle = null,
   }) {
-    try {
-      const payloadMessages = (chat.messages || [])
-        .filter((m) => m && m.id !== assistantMsg.id)
-        .slice(-16)
-        .map((m) => ({
-          role: m.role === 'assistant' ? 'assistant' : 'user',
-          text: m.text || '',
-          attachments: m.role === 'user' ? m.attachments || [] : [],
-        }));
+    const injectedEngine = runtime.webLlmEngine || null;
+    const inferenceApi = getInferenceApi();
+    if (!injectedEngine && !inferenceApi && !isLocalInferenceEligible()) {
+      return { ok: false, aborted: false };
+    }
 
-      for (let turn = 0; turn < 3; turn++) {
-        const resp = await fetch('/api/prismbot/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify({
-            systemPrompt,
-            temperature: runtime.settings?.temperature ?? 0.6,
-            showThinking: Boolean(runtime.showThinking),
-            taskTier,
-            messages: payloadMessages,
-          }),
-        });
+    const lastUserText = String((chat.messages || []).filter((m) => m && m.role === 'user').slice(-1)[0]?.text || '');
+    const taskType = route?.modelTaskType || (/\b(code|debug|refactor|typescript|python|javascript|sql|implement|function)\b/i.test(lastUserText)
+      ? 'coding'
+      : (taskTier === 'strong' || /\b(prove|derive|reason|solve|math|logic|why|compare)\b/i.test(lastUserText) ? 'reasoning' : 'general'));
 
-        if (!resp.ok) return false;
-        const ct = (resp.headers.get('content-type') || '').toLowerCase();
-        if (ct.includes('application/json')) {
-          await resp.json().catch(() => ({}));
-          return false;
-        }
+    const onlyWasmRequested = !injectedEngine && runtime.settings?.prismbotWebGpu !== true && runtime.settings?.prismbotBrowserWasm === true;
+    const preferredModel = onlyWasmRequested
+      ? (runtime.settings?.prismbotWasmModel || 'onnx-community/SmolLM2-360M-Instruct')
+      : (runtime.settings?.prismbotWebGpuModel || 'auto');
 
-        if (turn === 0) logThought('4. Streaming from PrismBot server open-weights model...');
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let streamError = '';
-        let turnText = '';
+    let candidates = [];
+    if (injectedEngine) {
+      candidates = [{ id: preferredModel !== 'auto' ? preferredModel : 'injected-webgpu', backend: 'webgpu' }];
+    } else if (inferenceApi) {
+      const caps = runtime.capabilities || (await inferenceApi.detectDeviceCapabilities());
+      if (signal?.aborted) return { ok: false, aborted: true };
+      const allowWasm = runtime.settings?.prismbotAllowWasm !== false;
+      candidates = inferenceApi.buildFallbackChain(caps, {
+        preferredModel,
+        taskType,
+        allowWasm: onlyWasmRequested ? true : allowWasm,
+      });
+      if (onlyWasmRequested) {
+        candidates = candidates.filter((m) => m.backend === 'wasm');
+      }
+    }
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line.startsWith('data:')) continue;
-            const payload = line.slice(5).trim();
-            if (!payload || payload === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(payload);
-              if (parsed.meta) {
-                assistantMsg.prismbotBrain = parsed.meta.brain || 'server';
-                assistantMsg.prismbotModel = parsed.meta.model || '';
-              }
-              if (parsed.thought) {
-                runtime.appendThoughtChunk(assistantMsg, parsed.thought);
-              }
-              if (parsed.text) {
-                turnText += parsed.text;
+    if (!injectedEngine && candidates.length === 0) {
+      return { ok: false, aborted: false };
+    }
+
+    const turnMessagesBase = [{ role: 'system', content: systemPrompt }];
+    const recentSource = Array.isArray(contextBundle?.recentMessages)
+      ? contextBundle.recentMessages
+      : (chat.messages || []).slice(-12);
+    for (const m of recentSource) {
+      if (!m || m.id === assistantMsg.id) continue;
+      const text = (m.text || '').trim();
+      if (!text) continue;
+      turnMessagesBase.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: text });
+    }
+
+    const reasoningApi = typeof window !== 'undefined' ? window.PrismBotReasoning : null;
+    const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
+    const budgetTurns = Number(reasoningPlan?.budget?.maxTurns || 0);
+    const maxTurns = budgetTurns > 0 ? budgetTurns : (injectedEngine ? 2 : 3);
+    const maxTokens = reasoningPlan?.budget?.maxTokens || 1024;
+    const temperature = runtime.settings?.temperature ?? route?.suggestedTemperature ?? 0.6;
+    const webGpuCandidates = candidates.filter((c) => c.backend === 'webgpu');
+    const wasmCandidates = candidates.filter((c) => c.backend === 'wasm');
+    const attemptList = injectedEngine
+      ? candidates
+      : [
+          ...webGpuCandidates.slice(0, preferredModel === 'auto' ? 2 : 1),
+          ...wasmCandidates.slice(0, 1),
+        ];
+
+    for (let attempt = 0; attempt < attemptList.length; attempt++) {
+      if (signal?.aborted) return { ok: false, aborted: true };
+      const candidate = attemptList[attempt];
+      const targetModel = candidate.id;
+
+      try {
+        if (candidate.backend === 'webgpu') {
+          let activeEngine = injectedEngine;
+          if (!activeEngine) {
+            logThought(`4. Starting adaptive WebGPU model (${targetModel})...`);
+            let lastPct = -1;
+            activeEngine = await inferenceApi.loadWebLlmEngine(targetModel, {
+              loaders: runtime.inferenceLoaders,
+              signal,
+              onProgress: (st) => {
+                const pct = Math.round(Number(st?.progress) || 0);
+                if (pct !== lastPct && (pct % 10 === 0 || pct === 100)) {
+                  lastPct = pct;
+                  logThought(`   WebGPU model: ${st?.text || `${pct}%`}`);
+                }
+              },
+            });
+            if (signal?.aborted) return { ok: false, aborted: true };
+            if (!activeEngine) throw new Error('WebGPU engine returned null');
+          } else {
+            logThought(`4. Running WebGPU model (${targetModel})...`);
+          }
+
+          assistantMsg.prismbotBrain = 'webgpu';
+          assistantMsg.prismbotModel = targetModel;
+
+          const turnMessages = turnMessagesBase.slice();
+          const workflowState = { totalCalls: 0, resultsById: {}, lastResult: null };
+          let verificationUsed = false;
+
+          for (let turn = 0; turn < maxTurns; turn++) {
+            let turnText = '';
+            const chunks = await activeEngine.chat.completions.create({
+              messages: turnMessages,
+              temperature,
+              max_tokens: maxTokens,
+              stream: true,
+            });
+
+            let thoughtStarted = false;
+            const parser = createThinkTagParser(
+              (thoughtChunk) => {
+                if (signal?.aborted) return;
+                if (runtime.showThinking) {
+                  if (!thoughtStarted) {
+                    thoughtStarted = true;
+                    runtime.appendThoughtChunk(assistantMsg, '\n');
+                  }
+                  runtime.appendThoughtChunk(assistantMsg, thoughtChunk);
+                  runtime.updateStreamingMessageDOM(assistantMsg);
+                }
+              },
+              (textChunk) => {
+                if (signal?.aborted) return;
+                turnText += textChunk;
                 if (!turnText.trimStart().startsWith('<tool')) {
                   if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
-                  assistantMsg.text = turnText;
+                  assistantMsg.text = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
                   runtime.updateStreamingMessageDOM(assistantMsg);
                 }
               }
-              if (parsed.error) {
-                streamError = parsed.error;
+            );
+
+            const onAbortStream = () => {
+              if (typeof activeEngine.interruptGenerate === 'function') {
+                try {
+                  activeEngine.interruptGenerate();
+                } catch {}
               }
-            } catch {}
+            };
+            if (signal && typeof signal.addEventListener === 'function') {
+              signal.addEventListener('abort', onAbortStream, { once: true });
+            }
+            try {
+              for await (const chunk of chunks) {
+                if (signal?.aborted) break;
+                const delta = chunk.choices?.[0]?.delta?.content || '';
+                if (delta) parser.push(delta);
+              }
+            } finally {
+              if (signal && typeof signal.removeEventListener === 'function') {
+                signal.removeEventListener('abort', onAbortStream);
+              }
+            }
+            parser.end();
+            runtime.markThinkingDone(assistantMsg);
+            if (signal?.aborted) {
+              assistantMsg.text = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
+              runtime.updateStreamingMessageDOM(assistantMsg);
+              return { ok: false, aborted: true };
+            }
+
+            const obs = turn < maxTurns - 1 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought, workflowState, chat) : null;
+            if (signal?.aborted) return { ok: false, aborted: true };
+            if (obs) {
+              assistantMsg.text = '';
+              runtime.updateStreamingMessageDOM(assistantMsg);
+              turnMessages.push({ role: 'assistant', content: turnText });
+              turnMessages.push({ role: 'user', content: `Tool observation:\n${obs}\n\nNow write your final answer.` });
+              continue;
+            }
+
+            if (toolsApi?.detectFabricatedToolOutput(turnText)) {
+              logThought('   Blocked fabricated <tool_result> output in model response.');
+            }
+
+            const sanitized = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
+
+            if (
+              reasoningApi &&
+              reasoningPlan?.budget?.verify &&
+              !verificationUsed &&
+              reasoningPlan.budget.maxVerificationPasses > 0 &&
+              turn < maxTurns - 1
+            ) {
+              const verification = reasoningApi.verifyAnswer({
+                userText: lastUserText,
+                answer: sanitized,
+                route,
+                localTools,
+                webData,
+                attachmentReports,
+                budget: reasoningPlan.budget,
+                decomposition: reasoningPlan.decomposition,
+              });
+              if (verification.needsRevision) {
+                verificationUsed = true;
+                logThought(`   Verifier flagged ${verification.issues.map((i) => i.code).join(', ')} — running 1 targeted revision...`);
+                assistantMsg.text = '';
+                runtime.updateStreamingMessageDOM(assistantMsg);
+                turnMessages.push({ role: 'assistant', content: sanitized || turnText });
+                turnMessages.push({ role: 'user', content: verification.revisionPrompt });
+                continue;
+              }
+            }
+
+            assistantMsg.text = sanitized;
+            runtime.updateStreamingMessageDOM(assistantMsg);
+            break;
           }
+
+          if (signal?.aborted) return { ok: false, aborted: true };
+          return { ok: Boolean(assistantMsg.text.trim()), aborted: false };
         }
 
-        if (signal.aborted) return true;
-        const obs = turn < 2 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought) : null;
-        if (obs) {
-          assistantMsg.text = '';
-          runtime.updateStreamingMessageDOM(assistantMsg);
-          payloadMessages.push({ role: 'assistant', text: turnText, attachments: [] });
-          payloadMessages.push({ role: 'user', text: `Tool observation:\n${obs}\n\nNow write your final answer with citations where appropriate.`, attachments: [] });
-          continue;
-        }
+        if (candidate.backend === 'wasm') {
+          logThought(`4. Starting browser ONNX/WASM model (${targetModel})...`);
+          const pipe = await inferenceApi.loadTransformersPipeline(targetModel, {
+            dtype: candidate.dtype || 'q4',
+            device: 'wasm',
+            loaders: runtime.inferenceLoaders,
+            signal,
+          });
+          if (signal?.aborted) return { ok: false, aborted: true };
+          if (!pipe) throw new Error('ONNX pipeline returned null');
 
-        if (turnText.trim()) {
-          assistantMsg.text = turnText;
+          assistantMsg.prismbotBrain = 'wasm';
+          assistantMsg.prismbotModel = targetModel;
+          runtime.markThinkingDone(assistantMsg);
+
+          const out = await pipe(turnMessagesBase, {
+            max_new_tokens: Math.min(maxTokens, 384),
+            temperature,
+          });
+          if (signal?.aborted) return { ok: false, aborted: true };
+          const generated = out?.[0]?.generated_text;
+          const rawReply = Array.isArray(generated) ? generated[generated.length - 1]?.content || '' : String(generated || '');
+          const cleanReply = (reasoningApi ? reasoningApi.sanitizePublicAnswer(rawReply) : rawReply).trim();
+          if (!cleanReply) throw new Error('Empty ONNX model output');
+
+          assistantMsg.text = cleanReply;
           runtime.updateStreamingMessageDOM(assistantMsg);
-          return true;
+          return { ok: true, aborted: false };
         }
-        if (streamError) {
-          logThought(`   Server model error (${streamError}), using built-in fallback...`);
+      } catch (err) {
+        if (signal?.aborted) {
+          return { ok: false, aborted: true };
         }
-        return false;
+        logThought(`   Local model ${targetModel} (${candidate.backend}) unavailable (${err?.message || err}), trying fallback...`);
       }
-      return Boolean(assistantMsg.text.trim());
-    } catch (err) {
-      if (signal.aborted) return true;
-      logThought(`   Server open-weights unavailable (${err?.message || err}), using built-in fallback...`);
-      return false;
     }
+    return { ok: false, aborted: Boolean(signal?.aborted) };
   }
 
   window.PrismBot = {
@@ -4532,12 +4374,110 @@
     buildContextualSearchQuery,
     evaluateMathExpression,
     isDesktopWebGpuEligible,
+    isLocalInferenceEligible,
     getLearnedFacts: loadLearnedFacts,
     addLearnedFact: saveLearnedFact,
     deleteLearnedFact,
     clearLearnedFacts,
+    getMemories: (opts) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.listMemories(opts)
+        : loadLearnedFacts().map((t, i) => ({ id: String(i), text: t, priority: 3, pinned: false, category: 'general' })),
+    addMemory: (text, opts) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.addMemory(text, opts)
+        : saveLearnedFact(text),
+    updateMemory: (id, patch) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.updateMemory(id, patch)
+        : null,
+    deleteMemory: (id) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.deleteMemory(id)
+        : false,
+    retrieveMemory: (query, opts) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.retrieveRelevant(query, opts)
+        : [],
     unloadDesktopWebGpu,
     getDesktopWebGpuStatus,
+    getInferenceCapabilities: () =>
+      typeof window !== 'undefined' && window.PrismBotInference
+        ? window.PrismBotInference.detectDeviceCapabilities()
+        : Promise.resolve(null),
+    routeTask: (opts) =>
+      typeof window !== 'undefined' && window.PrismBotRouter
+        ? window.PrismBotRouter.routeTask(opts)
+        : null,
+    planReasoning: (opts) =>
+      typeof window !== 'undefined' && window.PrismBotReasoning
+        ? window.PrismBotReasoning.planReasoning(opts)
+        : null,
+    verifyAnswer: (opts) =>
+      typeof window !== 'undefined' && window.PrismBotReasoning
+        ? window.PrismBotReasoning.verifyAnswer(opts)
+        : null,
+    checkCodeSyntaxStatic: (code, lang) =>
+      typeof window !== 'undefined' && window.PrismBotReasoning
+        ? window.PrismBotReasoning.checkCodeSyntaxStatic(code, lang)
+        : null,
+    sanitizePublicAnswer: (t) =>
+      typeof window !== 'undefined' && window.PrismBotReasoning
+        ? window.PrismBotReasoning.sanitizePublicAnswer(t)
+        : String(t || ''),
+    TOOL_SCHEMAS:
+      typeof window !== 'undefined' && window.PrismBotTools
+        ? window.PrismBotTools.TOOL_SCHEMAS
+        : {},
+    parseToolCalls: (t) =>
+      typeof window !== 'undefined' && window.PrismBotTools
+        ? window.PrismBotTools.parseToolCalls(t)
+        : [],
+    validateToolCall: (c, o) =>
+      typeof window !== 'undefined' && window.PrismBotTools
+        ? window.PrismBotTools.validateToolCall(c, o)
+        : { valid: false, normalizedArgs: {}, errors: ['Tools module not loaded'] },
+    executeToolWorkflow: (c, o) =>
+      typeof window !== 'undefined' && window.PrismBotTools
+        ? window.PrismBotTools.executeToolWorkflow(c, o)
+        : Promise.resolve({ results: [], observationText: '', aborted: false, limitReached: false }),
+    assembleConversationContext: (chat, text, opts) =>
+      typeof window !== 'undefined' && window.PrismBotContext
+        ? window.PrismBotContext.assembleConversationContext(chat, text, opts)
+        : null,
+    resolveContextualReferences: (text, hist, st) =>
+      typeof window !== 'undefined' && window.PrismBotContext
+        ? window.PrismBotContext.resolveContextualReferences(text, hist, st)
+        : { resolvedText: text, referencedEntities: [] },
+    detectCorrection: (text, hist, st) =>
+      typeof window !== 'undefined' && window.PrismBotContext
+        ? window.PrismBotContext.detectCorrection(text, hist, st)
+        : { isCorrection: false, correctedFrom: '', correctedTo: '', raw: '' },
+    indexDocument: (doc, opts) =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.indexDocument(doc, opts)
+        : { indexedChunks: 0, docId: null },
+    indexKnowledgePack: (pack, opts) =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.indexKnowledgePack(pack, opts)
+        : { packId: null, documentCount: 0, indexedChunks: 0 },
+    loadKnowledgePackFromUrl: (url, opts) =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.loadKnowledgePackFromUrl(url, opts)
+        : Promise.resolve({ packId: null, documentCount: 0, indexedChunks: 0 }),
+    retrieveRag: (q, opts) =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.retrieve(q, opts)
+        : { chunks: [], sources: [], conflicts: [], confidence: 'low', uncertaintyNotice: '', promptContext: '' },
+    listRagSources: () =>
+      typeof window !== 'undefined' && window.PrismBotRAG
+        ? window.PrismBotRAG.listIndexedSources()
+        : [],
+    clearRagIndex: () => {
+      if (typeof window !== 'undefined' && window.PrismBotRAG) {
+        window.PrismBotRAG.clearIndex();
+      }
+    },
     loadDatasetPack,
     getDatasetPackCount,
     createThinkTagParser,
