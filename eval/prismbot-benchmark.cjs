@@ -32,7 +32,7 @@ global.fetch = async () => ({
   json: async () => ({ fallback: true }),
 });
 
-for (const mod of ['prismbot-router.js', 'prismbot-reasoning.js', 'prismbot-tools.js', 'prismbot-inference.js']) {
+for (const mod of ['prismbot-memory.js', 'prismbot-router.js', 'prismbot-reasoning.js', 'prismbot-tools.js', 'prismbot-inference.js']) {
   const modPath = path.join(ROOT_DIR, mod);
   if (fs.existsSync(modPath)) require(modPath);
 }
