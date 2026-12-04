@@ -19,6 +19,7 @@ global.fetch = async () => ({
   json: async () => ({ fallback: true }),
 });
 
+require('./prismbot-router.js');
 require('./prismbot.js');
 const PB = global.window.PrismBot;
 
@@ -574,6 +575,105 @@ async function ask(text, history = [], opts = {}) {
   } else {
     delete global.navigator;
   }
+
+  // 25. Task Router: 7-Intent Classification & Complexity Scoring
+  const PBR = require('./prismbot-router.js');
+  assert.equal(PBR.routeTask({ userText: 'hey there!' }).intent, 'casual');
+  assert.equal(PBR.routeTask({ userText: 'What is the capital of Japan?' }).intent, 'factual');
+  assert.equal(PBR.routeTask({ userText: 'Why do distributed consensus algorithms trade off latency and consistency?' }).intent, 'reasoning');
+  assert.equal(PBR.routeTask({ userText: 'calculate 144 / 12' }).intent, 'mathematics');
+  assert.equal(PBR.routeTask({ userText: 'const sum = (a, b) => a + b;' }).intent, 'coding');
+  assert.equal(PBR.routeTask({ userText: 'Write a short story about a lighthouse keeper' }).intent, 'creative');
+  assert.equal(
+    PBR.routeTask({
+      userText: 'Summarize this',
+      attachments: [{ name: 'sales.csv', text: 'month,rev\njan,100\nfeb,200' }],
+    }).intent,
+    'document_analysis'
+  );
+
+  // 26. Task Router: Context-Aware Follow-Up Resolution Without Explicit Keywords
+  const codingFollowUp = PBR.routeTask({
+    userText: 'make it faster and handle edge cases',
+    history: [
+      { role: 'user', text: 'Write a Python function to deduplicate a list' },
+      { role: 'assistant', text: '```python\ndef dedup(xs): return list(dict.fromkeys(xs))\n```' },
+    ],
+  });
+  assert.equal(codingFollowUp.intent, 'coding');
+  assert.equal(codingFollowUp.contextInherited, true);
+
+  const creativeFollowUp = PBR.routeTask({
+    userText: 'make it darker and add a twist',
+    history: [
+      { role: 'user', text: 'Write a short story about a clockmaker' },
+      { role: 'assistant', text: 'Once upon a time...' },
+    ],
+  });
+  assert.equal(creativeFollowUp.intent, 'creative');
+  assert.equal(creativeFollowUp.contextInherited, true);
+
+  const docFollowUp = PBR.routeTask({
+    userText: 'what stands out in the second column?',
+    history: [
+      { role: 'user', text: 'Here is our Q1 data', attachments: [{ name: 'q1.csv', text: 'a,b\n1,200' }] },
+      { role: 'assistant', text: 'Loaded q1.csv with 2 columns.' },
+    ],
+  });
+  assert.equal(docFollowUp.intent, 'document_analysis');
+  assert.equal(docFollowUp.contextInherited, true);
+
+  const mathFollowUp = PBR.routeTask({
+    userText: 'now multiply that by 3',
+    history: [
+      { role: 'user', text: 'calculate 15 + 27' },
+      { role: 'assistant', text: '42' },
+    ],
+  });
+  assert.equal(mathFollowUp.intent, 'mathematics');
+  assert.equal(mathFollowUp.contextInherited, true);
+
+  const whyFollowUp = PBR.routeTask({
+    userText: 'why?',
+    history: [
+      { role: 'user', text: 'What is the boiling point of water at high altitude?' },
+      { role: 'assistant', text: 'It is lower than 100°C.' },
+    ],
+  });
+  assert.equal(whyFollowUp.intent, 'reasoning');
+  assert.equal(whyFollowUp.contextInherited, true);
+
+  // 27. Task Router: Avoid Unnecessary Model & Web Search Calls
+  const savedFetch = global.fetch;
+  let fetchCalls = 0;
+  global.fetch = async () => {
+    fetchCalls++;
+    return {
+      ok: false,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ fallback: true }),
+    };
+  };
+
+  const pureMathRes = await ask('calculate 144 / 12');
+  assert.equal(pureMathRes.assistantMsg.prismbotRoute.skipModel, true);
+  assert.equal(pureMathRes.assistantMsg.prismbotRoute.strategy, 'deterministic_tool');
+  assert.match(pureMathRes.assistantMsg.text, /12/);
+  assert.equal(fetchCalls, 0);
+
+  const deepMathRoute = PBR.routeTask({
+    userText: 'solve 2x + 5 = 17 and explain each step intuitively',
+    localTools: [{ tool: 'Linear Equation', result: 'x = 6' }],
+  });
+  assert.equal(deepMathRoute.skipModel, false);
+  assert.equal(deepMathRoute.strategy, 'neural_reasoning');
+
+  const casualInternetRes = await ask('hey there!', [], { internet: true });
+  assert.equal(casualInternetRes.assistantMsg.prismbotRoute.intent, 'casual');
+  assert.equal(casualInternetRes.assistantMsg.prismbotRoute.needsWebSearch, false);
+  assert.equal(fetchCalls, 1); // Only 1 server LLM attempt, 0 wasted web search calls
+
+  global.fetch = savedFetch;
 
   console.log('All PrismBot 2.0 tests passed!');
 })();

@@ -3139,9 +3139,36 @@
     await ensureDatasetPackLoaded();
     const datasetExemplars = retrieveDatasetExemplars(userText, 2);
 
+    const routerApi = typeof window !== 'undefined' ? window.PrismBotRouter : null;
+    const route = routerApi
+      ? routerApi.routeTask({
+          userText,
+          history,
+          attachments: lastUserMsg?.attachments || [],
+          localTools,
+          textUtilOut,
+          attachmentReports,
+          internetEnabled,
+        })
+      : {
+          intent: attachmentReports.length > 0 ? 'document_analysis' : 'general',
+          complexity: 'medium',
+          strategy: 'neural_fast',
+          skipModel: false,
+          taskTier: detectTaskTier(userText, attachmentReports),
+          modelTaskType: 'general',
+          needsWebSearch: internetEnabled,
+          contextInherited: false,
+          suggestedTemperature: 0.6,
+        };
+    assistantMsg.prismbotRoute = route;
+    logThought(
+      `• Router: intent=${route.intent} (${route.complexity}${route.contextInherited ? ', context-inherited' : ''}) → ${route.strategy}`
+    );
+
     let webData = null;
     let navBlockedNotice = '';
-    if (internetEnabled) {
+    if (internetEnabled && (navIntent.explicitNav || route.needsWebSearch)) {
       logThought(navIntent.url ? `3. Navigating to ${navIntent.url}...` : '3. Searching the live web with conversation context...');
       webData = await runWebNavigation(userText, signal, history);
       if (webData?.sources?.length > 0) {
@@ -3157,9 +3184,9 @@
 
     updateRollingSummary(chat);
 
-    // 3. Prioritize Genuine Language Model Inference (WebGPU -> Universal ONNX/WASM -> Server Open-Weights)
-    if (!navBlockedNotice) {
-      const taskTier = detectTaskTier(userText, attachmentReports);
+    // 3. Prioritize Genuine Language Model Inference (unless deterministic tool already satisfied the request)
+    if (!navBlockedNotice && (!route.skipModel || Boolean(runtime.webLlmEngine))) {
+      const taskTier = route.taskTier || detectTaskTier(userText, attachmentReports);
       const groundedSystemPrompt = buildGroundedSystemPrompt(
         runtime,
         prefs,
@@ -3183,6 +3210,7 @@
           logThought,
           internetEnabled,
           taskTier,
+          route,
         });
         if (webGpuOk) {
           runtime.markThinkingDone(assistantMsg);
@@ -3554,14 +3582,14 @@
     return observations.length ? observations.join('\n\n') : null;
   }
 
-  async function streamDesktopWebGpu({ chat, assistantMsg, signal, runtime, systemPrompt, logThought, internetEnabled = false, taskTier = 'fast' }) {
+  async function streamDesktopWebGpu({ chat, assistantMsg, signal, runtime, systemPrompt, logThought, internetEnabled = false, taskTier = 'fast', route = null }) {
     const injectedEngine = runtime.webLlmEngine || null;
     if (!injectedEngine && !isDesktopWebGpuEligible()) return false;
     const preferredModel = runtime.settings?.prismbotWebGpuModel || 'auto';
     const lastUserText = String((chat.messages || []).filter((m) => m && m.role === 'user').slice(-1)[0]?.text || '');
-    const taskType = /\b(code|debug|refactor|typescript|python|javascript|sql|implement|function)\b/i.test(lastUserText)
+    const taskType = route?.modelTaskType || (/\b(code|debug|refactor|typescript|python|javascript|sql|implement|function)\b/i.test(lastUserText)
       ? 'coding'
-      : (taskTier === 'strong' || /\b(prove|derive|reason|solve|math|logic|why|compare)\b/i.test(lastUserText) ? 'reasoning' : 'general');
+      : (taskTier === 'strong' || /\b(prove|derive|reason|solve|math|logic|why|compare)\b/i.test(lastUserText) ? 'reasoning' : 'general'));
 
     const inferenceApi = typeof window !== 'undefined' ? window.PrismBotInference : null;
     let candidateModels = [];
@@ -3640,7 +3668,7 @@
           let turnText = '';
           const chunks = await activeEngine.chat.completions.create({
             messages: turnMessages,
-            temperature: runtime.settings?.temperature ?? 0.6,
+            temperature: runtime.settings?.temperature ?? route?.suggestedTemperature ?? 0.6,
             stream: true,
           });
 
@@ -3866,6 +3894,10 @@
       typeof window !== 'undefined' && window.PrismBotInference
         ? window.PrismBotInference.detectDeviceCapabilities()
         : Promise.resolve(null),
+    routeTask: (opts) =>
+      typeof window !== 'undefined' && window.PrismBotRouter
+        ? window.PrismBotRouter.routeTask(opts)
+        : null,
     loadDatasetPack,
     getDatasetPackCount,
     createThinkTagParser,
