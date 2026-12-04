@@ -3268,6 +3268,10 @@ button {
   }
 }
 
+@media (max-width: 768px), (pointer: coarse) {
+  #prismbot-webgpu-group { display: none !important; }
+}
+
 @media (max-width: 768px) {
   .sidebar {
     position: fixed;
@@ -3342,6 +3346,10 @@ button {
 button, a, label, input, select { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 .msg-row { content-visibility: auto; contain-intrinsic-size: auto 96px; }
 .chat-item { contain: layout style; }
+
+@media (max-width: 768px), (pointer: coarse) {
+  #prismbot-webgpu-group { display: none !important; }
+}
 
 @media (max-width: 768px) {
   .app-shell { height: 100dvh; height: var(--phone-height, 100dvh); }

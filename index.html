@@ -574,6 +574,18 @@
             <button type="button" class="pet-prompt-chip prismbot-train-chip" data-train-rule="Be ultra-concise and direct. Use tables or bullet points instead of long paragraphs.">Concise &amp; Direct</button>
           </div>
         </div>
+        <div class="form-group hidden" id="prismbot-webgpu-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="prismbot-webgpu-checkbox" />
+            <span>Enable Desktop In-Browser WebGPU Model (Desktop Only)</span>
+          </label>
+          <select id="prismbot-webgpu-model" style="margin-top:8px;">
+            <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2 1B Instruct (Fast, ~700MB)</option>
+            <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B Instruct (Balanced, ~1.0GB)</option>
+            <option value="Llama-3.2-3B-Instruct-q4f16_1-MLC">Llama 3.2 3B Instruct (Stronger, ~1.8GB)</option>
+          </select>
+          <small class="form-hint">Runs locally on your desktop GPU via WebLLM when enabled. Never downloaded or run on mobile devices.</small>
+        </div>
 
         <div class="form-group temp-control">
           <label for="temperature-range">

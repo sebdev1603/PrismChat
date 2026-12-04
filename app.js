@@ -16,8 +16,8 @@
     },
     {
       id: 'prismbot',
-      label: 'PrismBot',
-      description: 'Trained day-to-day AI agent with optional live Internet access & tools',
+      label: 'PrismBot 1.0',
+      description: 'Independent built-in AI model — no API key needed, with optional Internet & tools',
       tier: 'agent',
     },
     {
@@ -226,6 +226,7 @@
     authMode: null, // 'guest' | 'google' | 'apikey' | 'antigravity' | 'demo'
     isLocalApp: false,
     guestLive: false,
+    prismbotLive: false,
     antigravityStatus: null,
     unlockedPaidWeb: false,
     accessToken: null,
@@ -256,6 +257,8 @@
     settings: {
       systemPrompt: '',
       prismbotTraining: '',
+      prismbotWebGpu: false,
+      prismbotWebGpuModel: 'Llama-3.2-1B-Instruct-q4f16_1-MLC',
       temperature: 0.7,
       autoFallback: true,
     },
@@ -448,6 +451,9 @@
     settingsModal: $('settings-modal'),
     systemPromptInput: $('system-prompt-input'),
     prismbotTrainingInput: $('prismbot-training-input'),
+    prismbotWebGpuGroup: $('prismbot-webgpu-group'),
+    prismbotWebGpuCheckbox: $('prismbot-webgpu-checkbox'),
+    prismbotWebGpuModel: $('prismbot-webgpu-model'),
     temperatureRange: $('temperature-range'),
     temperatureValue: $('temperature-value'),
     temperatureBadge: $('temperature-badge'),
@@ -496,6 +502,7 @@
         const cfg = await res.json();
         state.isLocalApp = Boolean(cfg.localApp);
         state.guestLive = Boolean(cfg.guestLive);
+        state.prismbotLive = Boolean(cfg.prismbotLive);
         state.antigravityStatus = cfg.antigravity || null;
         if (cfg.googleClientId && !state.googleClientId) {
           state.googleClientId = cfg.googleClientId;
@@ -1824,7 +1831,7 @@
         badge.textContent = 'Auto';
       } else if (model.tier === 'agent') {
         badge.className = 'model-badge agent';
-        badge.textContent = 'Agent';
+        badge.textContent = 'Own Model';
       } else if (isOpenAiModel) {
         if (needsOpenAiKey) {
           badge.className = 'model-badge signin';
@@ -2840,6 +2847,7 @@
           useSearchGrounding: state.useSearchGrounding,
           showThinking: state.showThinking,
           settings: state.settings,
+          dotMemory: state.dot.memory,
           OPENAI_PROVIDERS,
           GEMINI_API_BASE,
           buildGeminiRequest,
@@ -3575,6 +3583,16 @@
     if (els.prismbotTrainingInput) {
       els.prismbotTrainingInput.value = state.settings.prismbotTraining || '';
     }
+    const webGpuEligible = Boolean(window.PrismBot?.isDesktopWebGpuEligible?.());
+    if (els.prismbotWebGpuGroup) {
+      els.prismbotWebGpuGroup.classList.toggle('hidden', !webGpuEligible);
+    }
+    if (els.prismbotWebGpuCheckbox) {
+      els.prismbotWebGpuCheckbox.checked = webGpuEligible && state.settings.prismbotWebGpu === true;
+    }
+    if (els.prismbotWebGpuModel) {
+      els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
+    }
     const tempVal = state.settings.temperature ?? 0.7;
     els.temperatureRange.value = String(tempVal);
     updateTemperatureUI(tempVal);
@@ -3600,6 +3618,14 @@
     state.settings.systemPrompt = els.systemPromptInput.value;
     if (els.prismbotTrainingInput) {
       state.settings.prismbotTraining = els.prismbotTrainingInput.value;
+    }
+    const webGpuEligible = Boolean(window.PrismBot?.isDesktopWebGpuEligible?.());
+    if (els.prismbotWebGpuCheckbox) {
+      state.settings.prismbotWebGpu = webGpuEligible && els.prismbotWebGpuCheckbox.checked;
+    }
+    if (els.prismbotWebGpuModel) {
+      state.settings.prismbotWebGpuModel =
+        els.prismbotWebGpuModel.value || 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
     }
     state.settings.temperature = parseFloat(els.temperatureRange.value) || 0.7;
     state.settings.autoFallback = els.settingsAutoFallback.checked;

@@ -93,29 +93,75 @@ def _strip_html_text(raw_html):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def run_prismbot_search(query="", target_url="", max_results=5):
+def _fetch_page_details(target_url):
+    details = {
+        "visitedUrl": "",
+        "pageTitle": "",
+        "metaDescription": "",
+        "pageHeadings": [],
+        "pageExcerpt": "",
+        "pageLinks": [],
+    }
+    if not target_url or not _is_safe_public_url(target_url):
+        return details
+    try:
+        req = urllib.request.Request(
+            target_url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; PrismBot/1.0)"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            final_url = resp.geturl() or target_url
+            if not _is_safe_public_url(final_url):
+                return details
+            details["visitedUrl"] = final_url
+            if "text/" in ctype or "json" in ctype or "xml" in ctype or not ctype:
+                raw_bytes = resp.read(160000)
+                raw_str = raw_bytes.decode("utf-8", errors="ignore")
+                title_m = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_str, flags=re.I)
+                if title_m:
+                    details["pageTitle"] = _strip_html_text(title_m.group(1))[:160]
+                meta_m = re.search(
+                    r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']',
+                    raw_str,
+                    flags=re.I,
+                )
+                if meta_m:
+                    details["metaDescription"] = html.unescape(meta_m.group(1)).strip()[:300]
+                headings = []
+                for hm in re.findall(r"<h[1-3][^>]*>([\s\S]*?)</h[1-3]>", raw_str, flags=re.I):
+                    ht = _strip_html_text(hm)[:120]
+                    if ht and ht not in headings:
+                        headings.append(ht)
+                    if len(headings) >= 10:
+                        break
+                details["pageHeadings"] = headings
+                details["pageExcerpt"] = _strip_html_text(raw_str)[:6000]
+
+                links = []
+                seen_links = {final_url}
+                for href, ltxt in re.findall(r'<a[^>]+href=["\']([^"\'#]+)["\'][^>]*>([\s\S]*?)</a>', raw_str, flags=re.I):
+                    abs_url = urllib.parse.urljoin(final_url, html.unescape(href).strip())
+                    if not abs_url.startswith(("http://", "https://")) or abs_url in seen_links:
+                        continue
+                    label = _strip_html_text(ltxt)[:90]
+                    if not label or len(label) < 2:
+                        continue
+                    seen_links.add(abs_url)
+                    links.append({"text": label, "url": abs_url})
+                    if len(links) >= 12:
+                        break
+                details["pageLinks"] = links
+    except Exception:
+        pass
+    return details
+
+
+def run_prismbot_search(query="", target_url="", max_results=5, follow_top=False):
     results = []
     seen_urls = set()
-    page_title = ""
-    page_excerpt = ""
-
-    if target_url and _is_safe_public_url(target_url):
-        try:
-            req = urllib.request.Request(
-                target_url,
-                headers={"User-Agent": "Mozilla/5.0 (compatible; PrismBot/1.0)"},
-            )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                ctype = (resp.headers.get("Content-Type") or "").lower()
-                if "text/" in ctype or "json" in ctype or "xml" in ctype or not ctype:
-                    raw_bytes = resp.read(120000)
-                    raw_str = raw_bytes.decode("utf-8", errors="ignore")
-                    title_m = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_str, flags=re.I)
-                    if title_m:
-                        page_title = _strip_html_text(title_m.group(1))[:160]
-                    page_excerpt = _strip_html_text(raw_str)[:3500]
-        except Exception:
-            pass
+    wiki_summary = ""
+    page_info = _fetch_page_details(target_url) if target_url else _fetch_page_details("")
 
     clean_q = (query or "").strip()
     if clean_q:
@@ -177,15 +223,33 @@ def run_prismbot_search(query="", target_url="", max_results=5):
                     results.append({"title": f"{title} — Wikipedia", "url": w_link, "snippet": snip, "source": "wikipedia"})
                     if len(results) >= max_results:
                         break
+                first_title = (wdata.get("query", {}).get("search", [{}])[0].get("title") or "").strip()
+                if first_title:
+                    try:
+                        sum_url = "https://en.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(first_title.replace(" ", "_"))
+                        s_req = urllib.request.Request(sum_url, headers={"User-Agent": "PrismBot/1.0"})
+                        with urllib.request.urlopen(s_req, timeout=6) as s_resp:
+                            s_data = json.loads(s_resp.read().decode("utf-8", errors="ignore"))
+                        wiki_summary = str(s_data.get("extract") or "").strip()[:1500]
+                    except Exception:
+                        pass
             except Exception:
                 pass
+
+    if follow_top and not page_info["pageExcerpt"] and results:
+        page_info = _fetch_page_details(results[0]["url"])
 
     return {
         "ok": True,
         "query": clean_q,
+        "visitedUrl": page_info["visitedUrl"],
         "results": results[:max_results],
-        "pageTitle": page_title,
-        "pageExcerpt": page_excerpt,
+        "pageTitle": page_info["pageTitle"],
+        "metaDescription": page_info["metaDescription"],
+        "pageHeadings": page_info["pageHeadings"],
+        "pageExcerpt": page_info["pageExcerpt"],
+        "pageLinks": page_info["pageLinks"],
+        "wikiSummary": wiki_summary,
     }
 
 
@@ -208,6 +272,49 @@ def get_guest_api_key():
         return key
     file_cfg = load_file_config()
     return str(file_cfg.get("guestApiKey", "") or "").strip()
+
+
+def get_prismbot_backend_config():
+    """Return server-side open-weights configuration for PrismBot (never Gemini)."""
+    file_cfg = load_file_config()
+    base_url = (
+        os.environ.get("PRISMBOT_BASE_URL")
+        or str(file_cfg.get("prismbotBaseUrl", "") or "")
+    ).strip().rstrip("/")
+    api_key = (
+        os.environ.get("PRISMBOT_API_KEY")
+        or str(file_cfg.get("prismbotApiKey", "") or "")
+    ).strip()
+    model = (
+        os.environ.get("PRISMBOT_MODEL")
+        or str(file_cfg.get("prismbotModel", "") or "")
+    ).strip()
+
+    if not base_url and api_key:
+        base_url = "https://openrouter.ai/api/v1"
+
+    parsed = urllib.parse.urlparse(base_url) if base_url else None
+    scheme = (parsed.scheme or "").lower() if parsed else ""
+    host = (parsed.hostname or "").lower() if parsed else ""
+    is_local = host in ("localhost", "127.0.0.1")
+
+    valid_host = (
+        bool(base_url)
+        and host != "generativelanguage.googleapis.com"
+        and host in ALLOWED_OPENAI_HOSTS
+        and (scheme == "https" or (scheme == "http" and is_local))
+    )
+    configured = valid_host and (bool(api_key) or is_local)
+    if not model:
+        model = "qwen2.5:7b-instruct" if is_local else "openrouter/free"
+
+    return {
+        "configured": configured,
+        "baseUrl": base_url,
+        "apiKey": api_key,
+        "model": model,
+        "host": host,
+    }
 
 
 def build_local_app_zip(root_dir=ROOT_DIR):
@@ -255,6 +362,7 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
             config = {
                 "localApp": False,
                 "guestLive": bool(get_guest_api_key()),
+                "prismbotLive": bool(get_prismbot_backend_config()["configured"]),
                 "googleClientId": file_cfg.get(
                     "googleClientId", os.environ.get("GOOGLE_CLIENT_ID", "")
                 ),
@@ -299,6 +407,9 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/prismbot/search":
             self._handle_prismbot_search()
             return
+        if path == "/api/prismbot/chat":
+            self._handle_prismbot_chat()
+            return
 
         body = json.dumps({"error": "Not found"}).encode("utf-8")
         self.send_response(404)
@@ -325,8 +436,179 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
         query = str(body.get("query") or "")
         target_url = str(body.get("url") or "").strip()
         max_results = max(1, min(8, int(body.get("maxResults") or 5)))
-        result = run_prismbot_search(query=query, target_url=target_url, max_results=max_results)
+        follow_top = bool(body.get("followTop", False))
+        result = run_prismbot_search(query=query, target_url=target_url, max_results=max_results, follow_top=follow_top)
         self._send_json(200, result)
+
+    def _handle_prismbot_chat(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            body = {}
+
+        cfg = get_prismbot_backend_config()
+        if not cfg["configured"]:
+            self._send_json(200, {"fallback": True, "reason": "no_prismbot_backend"})
+            return
+
+        system_prompt = (body.get("systemPrompt") or "").strip()
+        temperature = body.get("temperature", 0.6)
+        show_thinking = bool(body.get("showThinking", True))
+        raw_messages = body.get("messages") or []
+
+        oai_messages = []
+        if system_prompt:
+            oai_messages.append({"role": "system", "content": system_prompt})
+
+        for m in raw_messages[-16:]:
+            role = "assistant" if m.get("role") == "assistant" else "user"
+            msg_text = m.get("text") or ""
+            attachments = m.get("attachments") or []
+            if role == "user" and attachments:
+                content_parts = []
+                for att in attachments:
+                    if not isinstance(att, dict):
+                        continue
+                    b64 = att.get("dataBase64")
+                    mime = att.get("mimeType") or ""
+                    if b64 and mime.startswith("image/"):
+                        content_parts.append({
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{mime};base64,{b64}"},
+                        })
+                    elif att.get("textExcerpt"):
+                        content_parts.append({
+                            "type": "text",
+                            "text": f"[Attachment {att.get('name', 'file')}]:\n{att['textExcerpt']}",
+                        })
+                if msg_text:
+                    content_parts.append({"type": "text", "text": msg_text})
+                if content_parts:
+                    oai_messages.append({"role": "user", "content": content_parts})
+            elif msg_text.strip():
+                oai_messages.append({"role": role, "content": msg_text})
+
+        if not any(m.get("role") == "user" for m in oai_messages):
+            oai_messages.append({"role": "user", "content": "Hello"})
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "PrismChat/1.0",
+        }
+        if cfg["apiKey"]:
+            headers["Authorization"] = f"Bearer {cfg['apiKey']}"
+        if cfg["host"] == "openrouter.ai":
+            headers["HTTP-Referer"] = "http://localhost"
+            headers["X-Title"] = "PrismChat"
+
+        req_payload = json.dumps({
+            "model": cfg["model"],
+            "messages": oai_messages,
+            "temperature": temperature,
+            "max_tokens": 4096,
+            "stream": True,
+        }).encode("utf-8")
+
+        endpoint = f"{cfg['baseUrl']}/chat/completions"
+        req = urllib.request.Request(endpoint, data=req_payload, headers=headers, method="POST")
+
+        in_think = False
+        pending_tag = ""
+
+        def emit_content_chunk(chunk_text):
+            nonlocal in_think, pending_tag
+            buf = pending_tag + chunk_text
+            pending_tag = ""
+            while buf:
+                if in_think:
+                    close_idx = buf.find("</think>")
+                    if close_idx != -1:
+                        thought_part = buf[:close_idx]
+                        if thought_part and show_thinking:
+                            self._write_sse({"thought": thought_part})
+                        in_think = False
+                        buf = buf[close_idx + 8 :]
+                    else:
+                        lt = buf.rfind("<")
+                        if lt != -1 and "</think>".startswith(buf[lt:]):
+                            if lt > 0 and show_thinking:
+                                self._write_sse({"thought": buf[:lt]})
+                            pending_tag = buf[lt:]
+                        elif show_thinking:
+                            self._write_sse({"thought": buf})
+                        buf = ""
+                else:
+                    open_idx = buf.find("<think>")
+                    if open_idx != -1:
+                        text_part = buf[:open_idx]
+                        if text_part:
+                            self._write_sse({"text": text_part})
+                        in_think = True
+                        buf = buf[open_idx + 7 :]
+                    else:
+                        lt = buf.rfind("<")
+                        if lt != -1 and "<think>".startswith(buf[lt:]):
+                            if lt > 0:
+                                self._write_sse({"text": buf[:lt]})
+                            pending_tag = buf[lt:]
+                        else:
+                            self._write_sse({"text": buf})
+                        buf = ""
+
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line or line.startswith(":") or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(data_str)
+                    except Exception:
+                        continue
+                    choice = (chunk.get("choices") or [{}])[0]
+                    delta = choice.get("delta") or {}
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                    if reasoning and show_thinking:
+                        self._write_sse({"thought": reasoning})
+                    content = delta.get("content")
+                    if content:
+                        emit_content_chunk(content)
+
+            if pending_tag:
+                if in_think and show_thinking:
+                    self._write_sse({"thought": pending_tag})
+                elif not in_think:
+                    self._write_sse({"text": pending_tag})
+        except urllib.error.HTTPError as exc:
+            err_detail = f"{exc.code} {exc.reason}"
+            try:
+                err_body = exc.read().decode("utf-8", errors="ignore")
+                err_json = json.loads(err_body)
+                if isinstance(err_json, dict) and err_json.get("error"):
+                    err_obj = err_json["error"]
+                    err_detail = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+            except Exception:
+                pass
+            self._write_sse({"error": err_detail})
+        except Exception as exc:
+            self._write_sse({"error": str(exc)})
+        finally:
+            try:
+                self._write_sse_done()
+            except Exception:
+                pass
 
     def _handle_guest_pet_image(self):
         length = int(self.headers.get("Content-Length", "0") or "0")
