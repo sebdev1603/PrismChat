@@ -565,6 +565,15 @@
         </div>
 
         <div class="form-group">
+          <label for="prismbot-thinking-mode">PrismBot Thinking Mode</label>
+          <select id="prismbot-thinking-mode">
+            <option value="fast">Fast — Quick direct answers</option>
+            <option value="balanced" selected>Balanced — Adaptive compute (Recommended)</option>
+            <option value="deep">Deep — Multi-step decomposition &amp; verification</option>
+          </select>
+          <small class="form-hint">Balanced automatically scales reasoning depth to task complexity while keeping simple queries fast.</small>
+        </div>
+        <div class="form-group">
           <label for="prismbot-training-input">PrismBot Training &amp; Custom Rules</label>
           <textarea id="prismbot-training-input" rows="2" placeholder="Train PrismBot for your daily workflow... e.g. 'Always give bullet-point action items, write TypeScript, keep answers under 150 words.'"></textarea>
           <div class="prismbot-train-chips">
@@ -922,6 +931,7 @@
   <script defer src="pet.js"></script>
   <script defer src="pet-agent.js"></script>
   <script defer src="prismbot-router.js"></script>
+  <script defer src="prismbot-reasoning.js"></script>
   <script defer src="prismbot-inference.js"></script>
   <script defer src="prismbot.js"></script>
   <script defer src="app.js"></script>
