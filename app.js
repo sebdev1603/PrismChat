@@ -257,6 +257,7 @@
     settings: {
       systemPrompt: '',
       prismbotTraining: '',
+      prismbotThinkingMode: 'balanced',
       prismbotWebGpu: false,
       prismbotWebGpuModel: 'auto',
       temperature: 0.7,
@@ -451,6 +452,7 @@
     settingsModal: $('settings-modal'),
     systemPromptInput: $('system-prompt-input'),
     prismbotTrainingInput: $('prismbot-training-input'),
+    prismbotThinkingMode: $('prismbot-thinking-mode'),
     prismbotServerStatus: $('prismbot-server-status'),
     prismbotMemoryList: $('prismbot-memory-list'),
     prismbotMemoryClearBtn: $('prismbot-memory-clear-btn'),
@@ -3667,6 +3669,9 @@
     if (els.prismbotTrainingInput) {
       els.prismbotTrainingInput.value = state.settings.prismbotTraining || '';
     }
+    if (els.prismbotThinkingMode) {
+      els.prismbotThinkingMode.value = state.settings.prismbotThinkingMode || 'balanced';
+    }
     if (els.prismbotServerStatus) {
       els.prismbotServerStatus.className = `prismbot-status-pill${state.prismbotLive ? ' live' : ''}`;
       els.prismbotServerStatus.textContent = state.prismbotLive
@@ -3712,6 +3717,9 @@
     state.settings.systemPrompt = els.systemPromptInput.value;
     if (els.prismbotTrainingInput) {
       state.settings.prismbotTraining = els.prismbotTrainingInput.value;
+    }
+    if (els.prismbotThinkingMode) {
+      state.settings.prismbotThinkingMode = els.prismbotThinkingMode.value || 'balanced';
     }
     const webGpuEligible = Boolean(window.PrismBot?.isDesktopWebGpuEligible?.());
     if (els.prismbotWebGpuCheckbox) {
