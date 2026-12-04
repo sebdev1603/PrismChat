@@ -1157,7 +1157,14 @@
   }
 
   // -------------------- In-Chat Learning, Session Memory & Rolling Summary --------------------
+  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined' && window.PrismBotMemory?.init) {
+    window.PrismBotMemory.init().catch(() => {});
+  }
+
   function loadLearnedFacts() {
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      return window.PrismBotMemory.getMemoryTexts();
+    }
     try {
       const raw = localStorage.getItem(LEARNED_STORAGE_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
@@ -1170,6 +1177,10 @@
   function saveLearnedFact(fact) {
     const clean = String(fact || '').trim();
     if (!clean) return;
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      window.PrismBotMemory.addMemory(clean);
+      return;
+    }
     const facts = loadLearnedFacts();
     if (!facts.includes(clean)) {
       facts.unshift(clean);
@@ -1182,6 +1193,9 @@
   }
 
   function deleteLearnedFact(index) {
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      return window.PrismBotMemory.deleteMemoryByIndex(index);
+    }
     const facts = loadLearnedFacts();
     if (index < 0 || index >= facts.length) return facts;
     facts.splice(index, 1);
@@ -1194,6 +1208,9 @@
   }
 
   function clearLearnedFacts() {
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      return window.PrismBotMemory.clearMemories();
+    }
     try {
       localStorage.removeItem(LEARNED_STORAGE_KEY);
     } catch {
@@ -1303,6 +1320,16 @@
   }
 
   function findMatchingMemory(userText, prefs, dotMemory = [], sessionFacts = []) {
+    if (typeof window !== 'undefined' && window.PrismBotMemory) {
+      const extraCandidates = [
+        ...sessionFacts,
+        ...(prefs?.rawRules || []),
+        ...(Array.isArray(dotMemory) ? dotMemory.map((m) => m.text) : []),
+      ];
+      return window.PrismBotMemory
+        .retrieveRelevant(userText, { extraCandidates, topK: 5, maxChars: 600, minScore: 0.18 })
+        .map((m) => m.text);
+    }
     const qTokens = tokenizeKeywords(userText);
     const learned = loadLearnedFacts();
     const candidates = [
@@ -4068,6 +4095,26 @@
     addLearnedFact: saveLearnedFact,
     deleteLearnedFact,
     clearLearnedFacts,
+    getMemories: (opts) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.listMemories(opts)
+        : loadLearnedFacts().map((t, i) => ({ id: String(i), text: t, priority: 3, pinned: false, category: 'general' })),
+    addMemory: (text, opts) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.addMemory(text, opts)
+        : saveLearnedFact(text),
+    updateMemory: (id, patch) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.updateMemory(id, patch)
+        : null,
+    deleteMemory: (id) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.deleteMemory(id)
+        : false,
+    retrieveMemory: (query, opts) =>
+      typeof window !== 'undefined' && window.PrismBotMemory
+        ? window.PrismBotMemory.retrieveRelevant(query, opts)
+        : [],
     unloadDesktopWebGpu,
     getDesktopWebGpuStatus,
     getInferenceCapabilities: () =>
