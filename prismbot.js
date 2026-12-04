@@ -292,15 +292,65 @@
   }
 
   function saveLearnedFact(fact) {
+    const clean = String(fact || '').trim();
+    if (!clean) return;
     const facts = loadLearnedFacts();
-    if (!facts.includes(fact)) {
-      facts.unshift(fact);
+    if (!facts.includes(clean)) {
+      facts.unshift(clean);
       try {
         localStorage.setItem(LEARNED_STORAGE_KEY, JSON.stringify(facts.slice(0, 80)));
       } catch {
         // ignore quota
       }
     }
+  }
+
+  function deleteLearnedFact(index) {
+    const facts = loadLearnedFacts();
+    if (index < 0 || index >= facts.length) return facts;
+    facts.splice(index, 1);
+    try {
+      localStorage.setItem(LEARNED_STORAGE_KEY, JSON.stringify(facts));
+    } catch {
+      // ignore quota
+    }
+    return facts;
+  }
+
+  function clearLearnedFacts() {
+    try {
+      localStorage.removeItem(LEARNED_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    return [];
+  }
+
+  function updateRollingSummary(chat) {
+    const msgs = Array.isArray(chat?.messages) ? chat.messages : [];
+    if (msgs.length <= 14) return chat?.prismbotSummary || '';
+    const older = msgs.slice(0, -10);
+    const items = [];
+    const seen = new Set();
+    for (const m of older) {
+      if (!m) continue;
+      if (m.role === 'user') {
+        const txt = (m.text || '').replace(/\s+/g, ' ').trim();
+        const atts = Array.isArray(m.attachments) && m.attachments.length
+          ? ` [files: ${m.attachments.map((a) => a.name).filter(Boolean).join(', ')}]`
+          : '';
+        if (txt || atts) {
+          const line = `- User: ${txt.slice(0, 110)}${atts}`;
+          if (!seen.has(line)) {
+            seen.add(line);
+            items.push(line);
+          }
+        }
+      }
+    }
+    const summary = items.slice(-8).join('\n').slice(0, 900);
+    if (chat && summary) chat.prismbotSummary = summary;
+    return summary;
   }
 
   function parseTrainingPreferences(trainingRules = '') {
@@ -345,6 +395,43 @@
   function decodeBase64Utf8(b64) {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     return new TextDecoder('utf-8').decode(bytes);
+  }
+
+  function chunkAndRetrieveText(text, query, maxChars = 4200, chunkSize = 700, overlap = 120) {
+    const clean = String(text || '').trim();
+    if (!clean) return '';
+    if (clean.length <= maxChars) return clean;
+    const chunks = [];
+    const step = Math.max(200, chunkSize - overlap);
+    for (let pos = 0; pos < clean.length; pos += step) {
+      chunks.push({ idx: chunks.length, text: clean.slice(pos, pos + chunkSize) });
+      if (pos + chunkSize >= clean.length) break;
+    }
+    const qTokens = tokenizeKeywords(query);
+    if (!qTokens.length) return clean.slice(0, maxChars);
+
+    const scored = chunks
+      .map((c) => {
+        const overlapScore = scoreOverlap(qTokens, c.text);
+        let tf = 0;
+        const lower = c.text.toLowerCase();
+        for (const qt of qTokens) {
+          if (lower.includes(qt)) tf += 0.15;
+        }
+        return { ...c, score: overlapScore + tf };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const picked = [];
+    let used = 0;
+    for (const item of scored) {
+      if (used + item.text.length + 12 > maxChars && picked.length > 0) continue;
+      picked.push(item);
+      used += item.text.length + 12;
+      if (used >= maxChars || picked.length >= 6) break;
+    }
+    picked.sort((a, b) => a.idx - b.idx);
+    return picked.map((p) => `[Chunk ${p.idx + 1}]\n${p.text.trim()}`).join('\n---\n');
   }
 
   function parseDelimitedRow(line, delim = ',') {
@@ -662,16 +749,44 @@
         continue;
       }
 
-      if (lowerName.endsWith('.pdf') || att.mimeType === 'application/pdf') {
-        reports.push(analyzePdfFile(name, decoded));
+      if (lowerName.endsWith('.pdf') || lowerName.endsWith('.docx') || lowerName.endsWith('.xlsx') ||
+          att.mimeType === 'application/pdf' ||
+          /wordprocessingml|spreadsheetml/i.test(att.mimeType || '')) {
+        let serverParsed = null;
+        try {
+          const pResp = await fetch('/api/prismbot/parse-file', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, mimeType: att.mimeType || '', dataBase64: att.dataBase64 }),
+          });
+          if (pResp.ok) serverParsed = await pResp.json();
+        } catch {}
+
+        if (serverParsed?.ok && serverParsed.text) {
+          const pagesNote = serverParsed.meta?.pages ? `, ~${serverParsed.meta.pages} page(s)` : '';
+          const excerpt = chunkAndRetrieveText(serverParsed.text, userText, 4200);
+          reports.push(`### 📄 ${name} (${serverParsed.meta?.chars || serverParsed.text.length} chars${pagesNote})\n\n**Extracted & Retrieved Content:**\n${excerpt}`);
+        } else if (lowerName.endsWith('.pdf') || att.mimeType === 'application/pdf') {
+          reports.push(analyzePdfFile(name, decoded));
+        } else {
+          reports.push(`📎 **${name}** (${att.mimeType || 'office document'}) — could not extract text locally.`);
+        }
       } else if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) {
         reports.push(analyzeCsvFile(name, decoded, userText));
       } else if (lowerName.endsWith('.json') || att.mimeType === 'application/json') {
         reports.push(analyzeJsonFile(name, decoded, userText));
       } else if (/\.(js|ts|jsx|tsx|py|html|css|java|cpp|c|go|rs|sh|ps1|sql)$/i.test(lowerName)) {
-        reports.push(analyzeCodeFile(name, decoded, userText));
+        let rep = analyzeCodeFile(name, decoded, userText);
+        if (decoded.length > 2500) {
+          rep += `\n\n**Relevant Excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
+        }
+        reports.push(rep);
       } else {
-        reports.push(analyzeTextOrLogFile(name, decoded, userText));
+        let rep = analyzeTextOrLogFile(name, decoded, userText);
+        if (decoded.length > 2500) {
+          rep += `\n\n**Relevant Excerpts (Retrieved):**\n${chunkAndRetrieveText(decoded, userText, 3200)}`;
+        }
+        reports.push(rep);
       }
     }
     return reports;
@@ -1069,16 +1184,20 @@
     }
 
     const sections = [];
+    updateRollingSummary(chat);
     if (navBlockedNotice) {
       sections.push(navBlockedNotice);
     } else {
+      const taskTier = detectTaskTier(userText, attachmentReports);
       const groundedSystemPrompt = buildGroundedSystemPrompt(
         runtime,
         prefs,
         matchedMemory,
         localTools,
         attachmentReports,
-        webData
+        webData,
+        chat.prismbotSummary || '',
+        internetEnabled
       );
 
       if (runtime.settings && runtime.settings.prismbotWebGpu === true && isDesktopWebGpuEligible()) {
@@ -1089,6 +1208,7 @@
           runtime,
           systemPrompt: groundedSystemPrompt,
           logThought,
+          internetEnabled,
         });
         if (webGpuOk) {
           runtime.markThinkingDone(assistantMsg);
@@ -1103,6 +1223,8 @@
         runtime,
         systemPrompt: groundedSystemPrompt,
         logThought,
+        taskTier,
+        internetEnabled,
       });
       if (serverOk) {
         runtime.markThinkingDone(assistantMsg);
@@ -1157,6 +1279,8 @@
     }
 
     const finalReply = sections.join('\n\n');
+    assistantMsg.prismbotBrain = 'builtin';
+    assistantMsg.prismbotModel = 'PrismBot 1.0';
     runtime.markThinkingDone(assistantMsg);
 
     for (const tok of finalReply.split(/(\s+)/)) {
@@ -1169,6 +1293,35 @@
 
   let webLlmEngine = null;
   let webLlmModelId = '';
+  let webLlmStatus = {
+    loading: false,
+    loaded: false,
+    progress: 0,
+    text: '',
+    modelId: '',
+  };
+
+  function emitWebGpuStatus(patch) {
+    webLlmStatus = { ...webLlmStatus, ...patch };
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('prismbot:webgpu-progress', { detail: { ...webLlmStatus } }));
+    }
+  }
+
+  function getDesktopWebGpuStatus() {
+    return { ...webLlmStatus };
+  }
+
+  async function unloadDesktopWebGpu() {
+    try {
+      if (webLlmEngine && typeof webLlmEngine.unload === 'function') {
+        await webLlmEngine.unload();
+      }
+    } catch {}
+    webLlmEngine = null;
+    webLlmModelId = '';
+    emitWebGpuStatus({ loading: false, loaded: false, progress: 0, text: 'Unloaded', modelId: '' });
+  }
 
   function isDesktopWebGpuEligible() {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
@@ -1182,7 +1335,25 @@
     return true;
   }
 
-  function buildGroundedSystemPrompt(runtime, prefs, matchedMemory, localTools, attachmentReports, webData) {
+  function detectTaskTier(userText, attachmentReports) {
+    const text = String(userText || '');
+    if (text.length > 280 || (attachmentReports && attachmentReports.length > 0)) return 'strong';
+    if (/\b(code|debug|refactor|architecture|algorithm|implement|typescript|python|javascript|sql|proof|derive|compare|analyze)\b/i.test(text)) {
+      return 'strong';
+    }
+    return 'fast';
+  }
+
+  function buildGroundedSystemPrompt(
+    runtime,
+    prefs,
+    matchedMemory,
+    localTools,
+    attachmentReports,
+    webData,
+    rollingSummary = '',
+    internetEnabled = false
+  ) {
     const parts = [
       'You are PrismBot, an independent, helpful, and concise AI assistant built into PrismChat (separate from Gemini).',
     ];
@@ -1192,6 +1363,9 @@
     if (runtime.settings?.prismbotTraining || prefs.customRules) {
       parts.push(`PrismBot Training Rules:\n${runtime.settings?.prismbotTraining || prefs.customRules}`);
     }
+    if (rollingSummary) {
+      parts.push(`Earlier Conversation Summary:\n${rollingSummary}`);
+    }
     if (matchedMemory.length > 0) {
       parts.push('Relevant Memory:\n' + matchedMemory.map((m) => `- ${m}`).join('\n'));
     }
@@ -1199,7 +1373,7 @@
       parts.push('Local Tool Results:\n' + localTools.map((t) => `- ${t.tool}: ${t.result}`).join('\n'));
     }
     if (attachmentReports.length > 0) {
-      parts.push('Attached File Analysis:\n' + attachmentReports.join('\n\n').slice(0, 6000));
+      parts.push('Attached File Analysis:\n' + attachmentReports.join('\n\n').slice(0, 7500));
     }
     if (webData && (webData.pageExcerpt || webData.wikiSummary || webData.results?.length > 0)) {
       const webParts = [];
@@ -1210,20 +1384,78 @@
       if (webData.wikiSummary) webParts.push(`Reference Summary:\n${webData.wikiSummary.slice(0, 1500)}`);
       if (webData.results?.length > 0) {
         webParts.push(
-          'Search Results:\n' +
-            webData.results.slice(0, 5).map((r, i) => `${i + 1}. ${r.title} (${r.url}): ${r.snippet || ''}`).join('\n')
+          'Search Results (cite inline as [1], [2], etc.):\n' +
+            webData.results.slice(0, 5).map((r, i) => `[${i + 1}] ${r.title} (${r.url}): ${r.snippet || ''}`).join('\n')
         );
       }
       parts.push('Live Web Context:\n' + webParts.join('\n\n'));
     }
+    const toolLines = ['<tool name="calc">expression</tool>'];
+    if (internetEnabled) {
+      toolLines.unshift('<tool name="web_search">query</tool>', '<tool name="open_url">https://...</tool>');
+    }
+    parts.push(
+      `Optional Tool Calling: Only if you need extra data you don't have yet, output a single tag by itself: ${toolLines.join(' or ')}. Otherwise answer directly.`
+    );
     return parts.join('\n\n');
   }
 
-  async function streamDesktopWebGpu({ chat, assistantMsg, signal, runtime, systemPrompt, logThought }) {
+  function mergeSources(existing, incoming) {
+    const out = Array.isArray(existing) ? [...existing] : [];
+    const seen = new Set(out.map((s) => s.url));
+    for (const s of incoming || []) {
+      if (s && s.url && !seen.has(s.url)) {
+        seen.add(s.url);
+        out.push(s);
+      }
+    }
+    return out;
+  }
+
+  async function executeModelToolCall(rawOutput, internetEnabled, assistantMsg, signal, logThought) {
+    const m = String(rawOutput || '').match(/<tool\s+name=["'](web_search|open_url|calc)["']\s*>([\s\S]*?)<\/tool>/i);
+    if (!m) return null;
+    const toolName = m[1].toLowerCase();
+    const arg = m[2].trim();
+    if (!arg) return null;
+
+    if (toolName === 'calc') {
+      const val = evaluateMathExpression(arg);
+      logThought(`   Agent tool [calc] "${arg}" → ${val !== null ? val : 'invalid'}`);
+      return val !== null ? `Tool [calc] result for "${arg}": ${val}` : `Tool [calc] could not evaluate "${arg}".`;
+    }
+
+    if ((toolName === 'web_search' || toolName === 'open_url') && internetEnabled) {
+      logThought(`   Agent tool [${toolName}] → ${arg}`);
+      const queryInput = toolName === 'open_url' ? `open ${arg}` : `search for ${arg}`;
+      const navData = await runWebNavigation(queryInput, signal);
+      if (navData?.sources?.length > 0) {
+        assistantMsg.sources = mergeSources(assistantMsg.sources, navData.sources);
+      }
+      const parts = [];
+      if (navData?.pageTitle || navData?.pageUrl) {
+        parts.push(`Page: ${navData.pageTitle || ''} (${navData.pageUrl || ''})`);
+      }
+      if (navData?.pageExcerpt) {
+        parts.push(`Excerpt:\n${navData.pageExcerpt.slice(0, 2200)}`);
+      }
+      if (navData?.results?.length > 0) {
+        parts.push(
+          'Results:\n' +
+            navData.results.slice(0, 4).map((r, i) => `[${i + 1}] ${r.title} (${r.url}): ${r.snippet || ''}`).join('\n')
+        );
+      }
+      return parts.join('\n\n') || `Tool [${toolName}] returned no results for "${arg}".`;
+    }
+    return null;
+  }
+
+  async function streamDesktopWebGpu({ chat, assistantMsg, signal, runtime, systemPrompt, logThought, internetEnabled = false }) {
     if (!isDesktopWebGpuEligible()) return false;
     const targetModel = runtime.settings?.prismbotWebGpuModel || 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
     try {
       logThought(`4. Starting desktop WebGPU model (${targetModel})...`);
+      emitWebGpuStatus({ loading: true, loaded: false, progress: 0, text: `Loading ${targetModel}...`, modelId: targetModel });
       const webllm = await import('https://esm.run/@mlc-ai/web-llm');
       if (signal.aborted) return true;
 
@@ -1232,6 +1464,13 @@
         webLlmEngine = await webllm.CreateMLCEngine(targetModel, {
           initProgressCallback: (report) => {
             const pct = Math.round((report.progress || 0) * 100);
+            emitWebGpuStatus({
+              loading: pct < 100,
+              loaded: pct >= 100,
+              progress: pct,
+              text: report.text || `${pct}%`,
+              modelId: targetModel,
+            });
             if (pct !== lastPct && (pct % 10 === 0 || pct === 100)) {
               lastPct = pct;
               logThought(`   WebGPU model: ${report.text || `${pct}%`}`);
@@ -1240,39 +1479,72 @@
         });
         webLlmModelId = targetModel;
       }
+      emitWebGpuStatus({ loading: false, loaded: true, progress: 100, text: `Ready (${targetModel})`, modelId: targetModel });
 
       if (signal.aborted) return true;
-      const messages = [{ role: 'system', content: systemPrompt }];
+      const turnMessages = [{ role: 'system', content: systemPrompt }];
       for (const m of (chat.messages || []).slice(-12)) {
         if (!m || m.id === assistantMsg.id) continue;
         const text = (m.text || '').trim();
         if (!text) continue;
-        messages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: text });
+        turnMessages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: text });
       }
 
-      const chunks = await webLlmEngine.chat.completions.create({
-        messages,
-        temperature: runtime.settings?.temperature ?? 0.6,
-        stream: true,
-      });
+      assistantMsg.prismbotBrain = 'webgpu';
+      assistantMsg.prismbotModel = targetModel;
 
-      runtime.markThinkingDone(assistantMsg);
-      for await (const chunk of chunks) {
-        if (signal.aborted) break;
-        const delta = chunk.choices?.[0]?.delta?.content || '';
-        if (delta) {
-          assistantMsg.text += delta;
-          runtime.updateStreamingMessageDOM(assistantMsg);
+      for (let turn = 0; turn < 2; turn++) {
+        let turnText = '';
+        const chunks = await webLlmEngine.chat.completions.create({
+          messages: turnMessages,
+          temperature: runtime.settings?.temperature ?? 0.6,
+          stream: true,
+        });
+
+        runtime.markThinkingDone(assistantMsg);
+        for await (const chunk of chunks) {
+          if (signal.aborted) break;
+          const delta = chunk.choices?.[0]?.delta?.content || '';
+          if (delta) {
+            turnText += delta;
+            if (!turnText.trimStart().startsWith('<tool')) {
+              assistantMsg.text = turnText;
+              runtime.updateStreamingMessageDOM(assistantMsg);
+            }
+          }
         }
+        if (signal.aborted) return true;
+
+        const obs = turn === 0 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought) : null;
+        if (obs) {
+          assistantMsg.text = '';
+          runtime.updateStreamingMessageDOM(assistantMsg);
+          turnMessages.push({ role: 'assistant', content: turnText });
+          turnMessages.push({ role: 'user', content: `Tool observation:\n${obs}\n\nNow write your final answer.` });
+          continue;
+        }
+        assistantMsg.text = turnText;
+        runtime.updateStreamingMessageDOM(assistantMsg);
+        break;
       }
       return Boolean(assistantMsg.text.trim()) || signal.aborted;
     } catch (err) {
+      emitWebGpuStatus({ loading: false, loaded: Boolean(webLlmEngine), progress: webLlmEngine ? 100 : 0, text: err?.message || 'WebGPU error', modelId: webLlmModelId });
       logThought(`   Desktop WebGPU unavailable (${err?.message || err}), falling back...`);
       return false;
     }
   }
 
-  async function streamServerOpenWeights({ chat, assistantMsg, signal, runtime, systemPrompt, logThought }) {
+  async function streamServerOpenWeights({
+    chat,
+    assistantMsg,
+    signal,
+    runtime,
+    systemPrompt,
+    logThought,
+    taskTier = 'fast',
+    internetEnabled = false,
+  }) {
     try {
       const payloadMessages = (chat.messages || [])
         .filter((m) => m && m.id !== assistantMsg.id)
@@ -1283,65 +1555,90 @@
           attachments: m.role === 'user' ? m.attachments || [] : [],
         }));
 
-      const resp = await fetch('/api/prismbot/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        body: JSON.stringify({
-          systemPrompt,
-          temperature: runtime.settings?.temperature ?? 0.6,
-          showThinking: Boolean(runtime.showThinking),
-          messages: payloadMessages,
-        }),
-      });
+      for (let turn = 0; turn < 3; turn++) {
+        const resp = await fetch('/api/prismbot/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            systemPrompt,
+            temperature: runtime.settings?.temperature ?? 0.6,
+            showThinking: Boolean(runtime.showThinking),
+            taskTier,
+            messages: payloadMessages,
+          }),
+        });
 
-      if (!resp.ok) return false;
-      const ct = (resp.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('application/json')) {
-        const data = await resp.json().catch(() => ({}));
-        if (data.fallback) return false;
+        if (!resp.ok) return false;
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('application/json')) {
+          await resp.json().catch(() => ({}));
+          return false;
+        }
+
+        if (turn === 0) logThought('4. Streaming from PrismBot server open-weights model...');
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let streamError = '';
+        let turnText = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(payload);
+              if (parsed.meta) {
+                assistantMsg.prismbotBrain = parsed.meta.brain || 'server';
+                assistantMsg.prismbotModel = parsed.meta.model || '';
+              }
+              if (parsed.thought) {
+                runtime.appendThoughtChunk(assistantMsg, parsed.thought);
+              }
+              if (parsed.text) {
+                turnText += parsed.text;
+                if (!turnText.trimStart().startsWith('<tool')) {
+                  if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
+                  assistantMsg.text = turnText;
+                  runtime.updateStreamingMessageDOM(assistantMsg);
+                }
+              }
+              if (parsed.error) {
+                streamError = parsed.error;
+              }
+            } catch {}
+          }
+        }
+
+        if (signal.aborted) return true;
+        const obs = turn < 2 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought) : null;
+        if (obs) {
+          assistantMsg.text = '';
+          runtime.updateStreamingMessageDOM(assistantMsg);
+          payloadMessages.push({ role: 'assistant', text: turnText, attachments: [] });
+          payloadMessages.push({ role: 'user', text: `Tool observation:\n${obs}\n\nNow write your final answer with citations where appropriate.`, attachments: [] });
+          continue;
+        }
+
+        if (turnText.trim()) {
+          assistantMsg.text = turnText;
+          runtime.updateStreamingMessageDOM(assistantMsg);
+          return true;
+        }
+        if (streamError) {
+          logThought(`   Server model error (${streamError}), using built-in fallback...`);
+        }
         return false;
       }
-
-      logThought('4. Streaming from PrismBot server open-weights model...');
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let streamError = '';
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(payload);
-            if (parsed.thought) {
-              runtime.appendThoughtChunk(assistantMsg, parsed.thought);
-            }
-            if (parsed.text) {
-              if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
-              assistantMsg.text += parsed.text;
-              runtime.updateStreamingMessageDOM(assistantMsg);
-            }
-            if (parsed.error) {
-              streamError = parsed.error;
-            }
-          } catch {}
-        }
-      }
-
-      if (assistantMsg.text.trim()) return true;
-      if (streamError) {
-        logThought(`   Server model error (${streamError}), using built-in fallback...`);
-      }
-      return false;
+      return Boolean(assistantMsg.text.trim());
     } catch (err) {
       if (signal.aborted) return true;
       logThought(`   Server open-weights unavailable (${err?.message || err}), using built-in fallback...`);
@@ -1355,5 +1652,11 @@
     runWebNavigation,
     evaluateMathExpression,
     isDesktopWebGpuEligible,
+    getLearnedFacts: loadLearnedFacts,
+    addLearnedFact: saveLearnedFact,
+    deleteLearnedFact,
+    clearLearnedFacts,
+    unloadDesktopWebGpu,
+    getDesktopWebGpuStatus,
   };
 })();

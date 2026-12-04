@@ -7,6 +7,7 @@ and builds /api/download-local-app on the fly so users can download
 the isolated PrismChat Local App bundle.
 """
 
+import base64
 import html
 import http.server
 import io
@@ -21,7 +22,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 PORT = int(os.environ.get("PORT", "8000"))
 HOST = os.environ.get("HOST", "127.0.0.1")
@@ -93,6 +96,187 @@ def _strip_html_text(raw_html):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _extract_main_html_text(raw_html):
+    cleaned = re.sub(r"<!--[\s\S]*?-->", " ", raw_html)
+    cleaned = re.sub(
+        r"<(script|style|noscript|svg|nav|header|footer|aside|form)[^>]*>[\s\S]*?</\1>",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
+    for tag in ("article", "main"):
+        m = re.search(rf"<{tag}[^>]*>([\s\S]*?)</{tag}>", cleaned, flags=re.I)
+        if m:
+            candidate = _strip_html_text(m.group(1))
+            if len(candidate) >= 200:
+                return candidate
+
+    blocks = []
+    seen = set()
+    for block_html in re.findall(r"<(?:p|li|h[1-3])[^>]*>([\s\S]*?)</(?:p|li|h[1-3])>", cleaned, flags=re.I):
+        txt = _strip_html_text(block_html)
+        if len(txt) >= 25 and txt not in seen:
+            seen.add(txt)
+            blocks.append(txt)
+        if sum(len(b) for b in blocks) >= 7000:
+            break
+    joined = "\n".join(blocks).strip()
+    if len(joined) >= 200:
+        return joined
+    return _strip_html_text(cleaned)
+
+
+def _decode_pdf_literal(raw_lit):
+    out = []
+    i = 0
+    n = len(raw_lit)
+    while i < n:
+        ch = raw_lit[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw_lit[i + 1]
+            if nxt == "n":
+                out.append("\n")
+            elif nxt == "r":
+                out.append("\r")
+            elif nxt == "t":
+                out.append("\t")
+            elif nxt in ("\\", "(", ")"):
+                out.append(nxt)
+            elif "0" <= nxt <= "7":
+                oct_digits = nxt
+                j = i + 2
+                while j < n and len(oct_digits) < 3 and "0" <= raw_lit[j] <= "7":
+                    oct_digits += raw_lit[j]
+                    j += 1
+                try:
+                    out.append(chr(int(oct_digits, 8)))
+                except Exception:
+                    pass
+                i = j
+                continue
+            else:
+                out.append(nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _parse_prismbot_file(name, mime_type, data_b64):
+    lower_name = (name or "").lower()
+    lower_mime = (mime_type or "").lower()
+    if not data_b64:
+        return {"ok": False, "text": "", "meta": {"name": name, "chars": 0, "pages": 0}}
+    try:
+        raw = base64.b64decode(data_b64, validate=False)
+    except Exception:
+        return {"ok": False, "text": "", "meta": {"name": name, "chars": 0, "pages": 0}}
+
+    if len(raw) > 8 * 1024 * 1024:
+        return {"ok": False, "text": "", "meta": {"name": name, "chars": 0, "pages": 0}}
+
+    extracted = ""
+    pages = 0
+
+    if lower_name.endswith(".docx") or "wordprocessingml" in lower_mime:
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                if "word/document.xml" in zf.namelist():
+                    root = ET.fromstring(zf.read("word/document.xml"))
+                    paras = []
+                    for p in root.iter():
+                        if p.tag.endswith("}p") or p.tag == "p":
+                            runs = [t.text for t in p.iter() if (t.tag.endswith("}t") or t.tag == "t") and t.text]
+                            line = "".join(runs).strip()
+                            if line:
+                                paras.append(line)
+                    extracted = "\n".join(paras)[:40000]
+        except Exception:
+            extracted = ""
+
+    elif lower_name.endswith(".xlsx") or "spreadsheetml" in lower_mime:
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                shared = []
+                if "xl/sharedStrings.xml" in zf.namelist():
+                    sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                    for si in sroot.iter():
+                        if si.tag.endswith("}si") or si.tag == "si":
+                            parts = [t.text for t in si.iter() if (t.tag.endswith("}t") or t.tag == "t") and t.text]
+                            shared.append("".join(parts))
+                sheet_name = next((n for n in sorted(zf.namelist()) if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")), "")
+                if sheet_name:
+                    wroot = ET.fromstring(zf.read(sheet_name))
+                    rows_out = []
+                    for row in wroot.iter():
+                        if row.tag.endswith("}row") or row.tag == "row":
+                            cells = []
+                            for c in row:
+                                if not (c.tag.endswith("}c") or c.tag == "c"):
+                                    continue
+                                ctype = c.attrib.get("t", "")
+                                val = ""
+                                for child in c:
+                                    if (child.tag.endswith("}v") or child.tag == "v") and child.text is not None:
+                                        val = child.text
+                                        break
+                                    if child.tag.endswith("}is") or child.tag == "is":
+                                        val = "".join(t.text for t in child.iter() if (t.tag.endswith("}t") or t.tag == "t") and t.text)
+                                        break
+                                if ctype == "s" and val.isdigit() and int(val) < len(shared):
+                                    val = shared[int(val)]
+                                cells.append(val)
+                            if any(cells):
+                                rows_out.append("\t".join(cells))
+                            if len(rows_out) >= 200:
+                                break
+                    extracted = "\n".join(rows_out)[:40000]
+        except Exception:
+            extracted = ""
+
+    elif lower_name.endswith(".pdf") or lower_mime == "application/pdf":
+        try:
+            raw_latin = raw.decode("latin1", errors="ignore")
+            pages = len(re.findall(r"/Type\s*/Page\b", raw_latin))
+            chunks = []
+            for sm in re.finditer(rb"stream\r?\n([\s\S]*?)\r?\nendstream", raw):
+                stream_bytes = sm.group(1)
+                candidate = None
+                try:
+                    candidate = zlib.decompress(stream_bytes).decode("latin1", errors="ignore")
+                except Exception:
+                    if b"Tj" in stream_bytes or b"TJ" in stream_bytes:
+                        candidate = stream_bytes.decode("latin1", errors="ignore")
+                if not candidate:
+                    continue
+                for tm in re.finditer(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj", candidate):
+                    txt = _decode_pdf_literal(tm.group(1)).strip()
+                    if txt:
+                        chunks.append(txt)
+                for am in re.finditer(r"\[([\s\S]{1,1500}?)\]\s*TJ", candidate):
+                    parts = [_decode_pdf_literal(m.group(1)) for m in re.finditer(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)", am.group(1))]
+                    joined_tj = "".join(parts).strip()
+                    if joined_tj:
+                        chunks.append(joined_tj)
+                if sum(len(c) for c in chunks) >= 42000:
+                    break
+            if not chunks:
+                for tm in re.finditer(r"\(([^()\\]{3,160})\)\s*Tj", raw_latin):
+                    txt = _decode_pdf_literal(tm.group(1)).strip()
+                    if re.search(r"[a-zA-Z]{2,}", txt):
+                        chunks.append(txt)
+            extracted = re.sub(r"[ \t]+", " ", "\n".join(chunks)).strip()[:40000]
+        except Exception:
+            extracted = ""
+
+    return {
+        "ok": bool(extracted),
+        "text": extracted,
+        "meta": {"name": name, "chars": len(extracted), "pages": pages},
+    }
+
+
 def _fetch_page_details(target_url):
     details = {
         "visitedUrl": "",
@@ -136,7 +320,7 @@ def _fetch_page_details(target_url):
                     if len(headings) >= 10:
                         break
                 details["pageHeadings"] = headings
-                details["pageExcerpt"] = _strip_html_text(raw_str)[:6000]
+                details["pageExcerpt"] = _extract_main_html_text(raw_str)[:6000]
 
                 links = []
                 seen_links = {final_url}
@@ -274,21 +458,11 @@ def get_guest_api_key():
     return str(file_cfg.get("guestApiKey", "") or "").strip()
 
 
-def get_prismbot_backend_config():
-    """Return server-side open-weights configuration for PrismBot (never Gemini)."""
-    file_cfg = load_file_config()
-    base_url = (
-        os.environ.get("PRISMBOT_BASE_URL")
-        or str(file_cfg.get("prismbotBaseUrl", "") or "")
-    ).strip().rstrip("/")
-    api_key = (
-        os.environ.get("PRISMBOT_API_KEY")
-        or str(file_cfg.get("prismbotApiKey", "") or "")
-    ).strip()
-    model = (
-        os.environ.get("PRISMBOT_MODEL")
-        or str(file_cfg.get("prismbotModel", "") or "")
-    ).strip()
+def _validate_prismbot_candidate(base_url, api_key, model="", strong_model=""):
+    base_url = str(base_url or "").strip().rstrip("/")
+    api_key = str(api_key or "").strip()
+    model = str(model or "").strip()
+    strong_model = str(strong_model or "").strip()
 
     if not base_url and api_key:
         base_url = "https://openrouter.ai/api/v1"
@@ -304,17 +478,56 @@ def get_prismbot_backend_config():
         and host in ALLOWED_OPENAI_HOSTS
         and (scheme == "https" or (scheme == "http" and is_local))
     )
-    configured = valid_host and (bool(api_key) or is_local)
+    if not (valid_host and (bool(api_key) or is_local)):
+        return None
     if not model:
         model = "qwen2.5:7b-instruct" if is_local else "openrouter/free"
-
     return {
-        "configured": configured,
+        "configured": True,
         "baseUrl": base_url,
         "apiKey": api_key,
         "model": model,
+        "strongModel": strong_model,
         "host": host,
     }
+
+
+def get_prismbot_backend_candidates():
+    """Return ordered list of server-side open-weights backends for PrismBot (never Gemini)."""
+    file_cfg = load_file_config()
+    candidates = []
+
+    raw_list = file_cfg.get("prismbotBackends")
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            cand = _validate_prismbot_candidate(
+                item.get("baseUrl"),
+                item.get("apiKey"),
+                item.get("model"),
+                item.get("strongModel"),
+            )
+            if cand:
+                candidates.append(cand)
+
+    single = _validate_prismbot_candidate(
+        os.environ.get("PRISMBOT_BASE_URL") or file_cfg.get("prismbotBaseUrl", ""),
+        os.environ.get("PRISMBOT_API_KEY") or file_cfg.get("prismbotApiKey", ""),
+        os.environ.get("PRISMBOT_MODEL") or file_cfg.get("prismbotModel", ""),
+        os.environ.get("PRISMBOT_STRONG_MODEL") or file_cfg.get("prismbotStrongModel", ""),
+    )
+    if single:
+        candidates.insert(0, single)
+    return candidates
+
+
+def get_prismbot_backend_config():
+    """Return primary server-side open-weights configuration for PrismBot (never Gemini)."""
+    candidates = get_prismbot_backend_candidates()
+    if candidates:
+        return candidates[0]
+    return {"configured": False, "baseUrl": "", "apiKey": "", "model": "", "strongModel": "", "host": ""}
 
 
 def build_local_app_zip(root_dir=ROOT_DIR):
@@ -407,6 +620,9 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/prismbot/search":
             self._handle_prismbot_search()
             return
+        if path == "/api/prismbot/parse-file":
+            self._handle_prismbot_parse_file()
+            return
         if path == "/api/prismbot/chat":
             self._handle_prismbot_chat()
             return
@@ -440,6 +656,20 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
         result = run_prismbot_search(query=query, target_url=target_url, max_results=max_results, follow_top=follow_top)
         self._send_json(200, result)
 
+    def _handle_prismbot_parse_file(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            body = {}
+        result = _parse_prismbot_file(
+            str(body.get("name") or ""),
+            str(body.get("mimeType") or ""),
+            str(body.get("dataBase64") or ""),
+        )
+        self._send_json(200, result)
+
     def _handle_prismbot_chat(self):
         length = int(self.headers.get("Content-Length", "0") or "0")
         raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -448,14 +678,15 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
         except Exception:
             body = {}
 
-        cfg = get_prismbot_backend_config()
-        if not cfg["configured"]:
+        candidates = get_prismbot_backend_candidates()
+        if not candidates:
             self._send_json(200, {"fallback": True, "reason": "no_prismbot_backend"})
             return
 
         system_prompt = (body.get("systemPrompt") or "").strip()
         temperature = body.get("temperature", 0.6)
         show_thinking = bool(body.get("showThinking", True))
+        task_tier = str(body.get("taskTier") or "fast").lower()
         raw_messages = body.get("messages") or []
 
         oai_messages = []
@@ -493,6 +724,51 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
         if not any(m.get("role") == "user" for m in oai_messages):
             oai_messages.append({"role": "user", "content": "Hello"})
 
+        opened_resp = None
+        chosen_model = ""
+        last_error = "upstream_unavailable"
+        for cfg in candidates:
+            chosen_model = cfg["strongModel"] if (task_tier == "strong" and cfg.get("strongModel")) else cfg["model"]
+            headers = {
+                "Content-Type": "application/json",
+                "User-Agent": "PrismChat/1.0",
+            }
+            if cfg["apiKey"]:
+                headers["Authorization"] = f"Bearer {cfg['apiKey']}"
+            if cfg["host"] == "openrouter.ai":
+                headers["HTTP-Referer"] = "http://localhost"
+                headers["X-Title"] = "PrismChat"
+
+            req_payload = json.dumps({
+                "model": chosen_model,
+                "messages": oai_messages,
+                "temperature": temperature,
+                "max_tokens": 4096,
+                "stream": True,
+            }).encode("utf-8")
+
+            endpoint = f"{cfg['baseUrl']}/chat/completions"
+            req = urllib.request.Request(endpoint, data=req_payload, headers=headers, method="POST")
+            try:
+                opened_resp = urllib.request.urlopen(req, timeout=60)
+                break
+            except urllib.error.HTTPError as exc:
+                last_error = f"{exc.code} {exc.reason}"
+                try:
+                    err_body = exc.read().decode("utf-8", errors="ignore")
+                    err_json = json.loads(err_body)
+                    if isinstance(err_json, dict) and err_json.get("error"):
+                        err_obj = err_json["error"]
+                        last_error = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                except Exception:
+                    pass
+            except Exception as exc:
+                last_error = str(exc)
+
+        if opened_resp is None:
+            self._send_json(200, {"fallback": True, "reason": last_error})
+            return
+
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -500,26 +776,7 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
 
-        headers = {
-            "Content-Type": "application/json",
-            "User-Agent": "PrismChat/1.0",
-        }
-        if cfg["apiKey"]:
-            headers["Authorization"] = f"Bearer {cfg['apiKey']}"
-        if cfg["host"] == "openrouter.ai":
-            headers["HTTP-Referer"] = "http://localhost"
-            headers["X-Title"] = "PrismChat"
-
-        req_payload = json.dumps({
-            "model": cfg["model"],
-            "messages": oai_messages,
-            "temperature": temperature,
-            "max_tokens": 4096,
-            "stream": True,
-        }).encode("utf-8")
-
-        endpoint = f"{cfg['baseUrl']}/chat/completions"
-        req = urllib.request.Request(endpoint, data=req_payload, headers=headers, method="POST")
+        self._write_sse({"meta": {"brain": "server", "model": chosen_model}})
 
         in_think = False
         pending_tag = ""
@@ -565,7 +822,7 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
                         buf = ""
 
         try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
+            with opened_resp as resp:
                 for raw_line in resp:
                     line = raw_line.decode("utf-8", errors="ignore").strip()
                     if not line or line.startswith(":") or not line.startswith("data:"):
@@ -591,17 +848,6 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
                     self._write_sse({"thought": pending_tag})
                 elif not in_think:
                     self._write_sse({"text": pending_tag})
-        except urllib.error.HTTPError as exc:
-            err_detail = f"{exc.code} {exc.reason}"
-            try:
-                err_body = exc.read().decode("utf-8", errors="ignore")
-                err_json = json.loads(err_body)
-                if isinstance(err_json, dict) and err_json.get("error"):
-                    err_obj = err_json["error"]
-                    err_detail = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
-            except Exception:
-                pass
-            self._write_sse({"error": err_detail})
         except Exception as exc:
             self._write_sse({"error": str(exc)})
         finally:

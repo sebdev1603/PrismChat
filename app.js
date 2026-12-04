@@ -451,9 +451,16 @@
     settingsModal: $('settings-modal'),
     systemPromptInput: $('system-prompt-input'),
     prismbotTrainingInput: $('prismbot-training-input'),
+    prismbotServerStatus: $('prismbot-server-status'),
+    prismbotMemoryList: $('prismbot-memory-list'),
+    prismbotMemoryClearBtn: $('prismbot-memory-clear-btn'),
     prismbotWebGpuGroup: $('prismbot-webgpu-group'),
     prismbotWebGpuCheckbox: $('prismbot-webgpu-checkbox'),
     prismbotWebGpuModel: $('prismbot-webgpu-model'),
+    prismbotWebGpuProgressWrap: $('prismbot-webgpu-progress-wrap'),
+    prismbotWebGpuProgressFill: $('prismbot-webgpu-progress-fill'),
+    prismbotWebGpuStatusText: $('prismbot-webgpu-status-text'),
+    prismbotWebGpuUnloadBtn: $('prismbot-webgpu-unload-btn'),
     temperatureRange: $('temperature-range'),
     temperatureValue: $('temperature-value'),
     temperatureBadge: $('temperature-badge'),
@@ -799,6 +806,22 @@
     });
     els.settingsBtn.addEventListener('click', openSettingsModal);
     els.demoConnectBtn.addEventListener('click', openAuthModal);
+    if (els.prismbotMemoryClearBtn) {
+      els.prismbotMemoryClearBtn.addEventListener('click', () => {
+        window.PrismBot?.clearLearnedFacts?.();
+        renderPrismbotMemoryList();
+      });
+    }
+    if (els.prismbotWebGpuUnloadBtn) {
+      els.prismbotWebGpuUnloadBtn.addEventListener('click', async () => {
+        await window.PrismBot?.unloadDesktopWebGpu?.();
+        updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
+        showToast('Desktop WebGPU model unloaded');
+      });
+    }
+    window.addEventListener('prismbot:webgpu-progress', (ev) => {
+      updatePrismbotWebGpuStatusUI(ev.detail);
+    });
 
     // Prism Dot drawer & actions
     els.dotToggleBtn.addEventListener('click', () => setDotDrawerOpen(!state.dot.open));
@@ -2265,6 +2288,19 @@
       actions.appendChild(speakBtn);
       actions.appendChild(rememberBtn);
 
+      if (msg.prismbotBrain) {
+        const brainLabels = {
+          webgpu: 'WebGPU Local',
+          server: 'Server AI',
+          builtin: 'Built-in',
+        };
+        const brainBadge = document.createElement('span');
+        brainBadge.className = 'prismbot-brain-badge';
+        brainBadge.textContent = brainLabels[msg.prismbotBrain] || msg.prismbotBrain;
+        if (msg.prismbotModel) brainBadge.title = msg.prismbotModel;
+        actions.appendChild(brainBadge);
+      }
+
       if (msg.model) {
         const modelTag = document.createElement('span');
         modelTag.style.fontSize = '11px';
@@ -3577,12 +3613,67 @@
     els.temperatureBadge.className = `temp-badge ${cls}`;
   }
 
+  function renderPrismbotMemoryList() {
+    if (!els.prismbotMemoryList) return;
+    const facts = window.PrismBot?.getLearnedFacts?.() || [];
+    els.prismbotMemoryList.innerHTML = '';
+    if (facts.length === 0) {
+      const empty = document.createElement('small');
+      empty.className = 'form-hint';
+      empty.textContent = 'No learned facts yet. Say "remember that ..." in PrismBot chat.';
+      els.prismbotMemoryList.appendChild(empty);
+      return;
+    }
+    facts.forEach((fact, idx) => {
+      const row = document.createElement('div');
+      row.className = 'prismbot-memory-item';
+      const txt = document.createElement('span');
+      txt.textContent = fact;
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'prismbot-memory-del';
+      delBtn.title = 'Remove fact';
+      delBtn.textContent = '✕';
+      delBtn.addEventListener('click', () => {
+        window.PrismBot?.deleteLearnedFact?.(idx);
+        renderPrismbotMemoryList();
+      });
+      row.appendChild(txt);
+      row.appendChild(delBtn);
+      els.prismbotMemoryList.appendChild(row);
+    });
+  }
+
+  function updatePrismbotWebGpuStatusUI(status) {
+    if (!els.prismbotWebGpuProgressWrap) return;
+    const st = status || {};
+    const visible = Boolean(st.loading || st.loaded || st.text);
+    els.prismbotWebGpuProgressWrap.classList.toggle('hidden', !visible);
+    if (els.prismbotWebGpuProgressFill) {
+      const pct = Math.max(0, Math.min(100, Number(st.progress) || 0));
+      els.prismbotWebGpuProgressFill.style.width = `${pct}%`;
+    }
+    if (els.prismbotWebGpuStatusText) {
+      els.prismbotWebGpuStatusText.textContent = st.text || '';
+    }
+    if (els.prismbotWebGpuUnloadBtn) {
+      els.prismbotWebGpuUnloadBtn.classList.toggle('hidden', !st.loaded);
+    }
+  }
+
   function openSettingsModal() {
     const isLoggedOut = state.authMode === 'guest' || state.authMode === 'demo';
     els.systemPromptInput.value = state.settings.systemPrompt || '';
     if (els.prismbotTrainingInput) {
       els.prismbotTrainingInput.value = state.settings.prismbotTraining || '';
     }
+    if (els.prismbotServerStatus) {
+      els.prismbotServerStatus.className = `prismbot-status-pill${state.prismbotLive ? ' live' : ''}`;
+      els.prismbotServerStatus.textContent = state.prismbotLive
+        ? '● PrismBot Server Open-Weights: Active'
+        : '○ PrismBot Server Open-Weights: Built-in Fallback';
+    }
+    renderPrismbotMemoryList();
     const webGpuEligible = Boolean(window.PrismBot?.isDesktopWebGpuEligible?.());
     if (els.prismbotWebGpuGroup) {
       els.prismbotWebGpuGroup.classList.toggle('hidden', !webGpuEligible);
@@ -3592,6 +3683,9 @@
     }
     if (els.prismbotWebGpuModel) {
       els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
+    }
+    if (webGpuEligible) {
+      updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
     }
     const tempVal = state.settings.temperature ?? 0.7;
     els.temperatureRange.value = String(tempVal);
