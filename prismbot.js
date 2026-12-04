@@ -3168,11 +3168,12 @@
     const navIntent = detectNavigationIntent(userText);
     const datasetExemplars = retrieveDatasetExemplars(userText, 2);
 
+    const priorHistory = lastUserMsg ? history.filter((m) => m !== lastUserMsg) : history;
     const routerApi = typeof window !== 'undefined' ? window.PrismBotRouter : null;
     const route = routerApi
       ? routerApi.routeTask({
           userText,
-          history,
+          history: priorHistory,
           attachments: lastUserMsg?.attachments || [],
           localTools,
           textUtilOut,

@@ -1317,5 +1317,117 @@ async function ask(text, history = [], opts = {}) {
   assert.strictEqual(eng1, eng2);
   await PBI.unload();
 
+  // 57. Router Context Inheritance: Identical Follow-up After Math, Code, and Document
+  const followUpPrompt = 'Explain that step by step';
+
+  const afterMath = PBR.routeTask({
+    userText: followUpPrompt,
+    history: [
+      { role: 'user', text: '25 * 17' },
+      { role: 'assistant', text: '425' },
+    ],
+  });
+  assert.equal(afterMath.intent, 'mathematics');
+  assert.equal(afterMath.contextInherited, true);
+  assert.equal(afterMath.skipModel, false);
+
+  const afterCode = PBR.routeTask({
+    userText: followUpPrompt,
+    history: [
+      { role: 'user', text: 'function fib(n) { return n < 2 ? n : fib(n-1) + fib(n-2); }' },
+      { role: 'assistant', text: 'Here is a recursive Fibonacci function.' },
+    ],
+  });
+  assert.equal(afterCode.intent, 'coding');
+  assert.equal(afterCode.contextInherited, true);
+  assert.equal(afterCode.skipModel, false);
+
+  const afterDoc = PBR.routeTask({
+    userText: followUpPrompt,
+    history: [
+      { role: 'user', text: 'Here is the sales sheet', attachments: [{ name: 'sales.csv', text: 'q1,100\nq2,120' }] },
+      { role: 'assistant', text: 'Summary of sales.csv.' },
+    ],
+  });
+  assert.equal(afterDoc.intent, 'document_analysis');
+  assert.equal(afterDoc.contextInherited, true);
+  assert.equal(afterDoc.skipModel, false);
+
+  // 58. Exact Tool Result Skips Local Model Even When Local Inference Enabled
+  let skippedModelLoaderCalls = 0;
+  const exactToolMsg = { id: 'a-exact-tool', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-exact-tool', role: 'user', text: '25 * 17', attachments: [] },
+        exactToolMsg,
+      ],
+    },
+    assistantMsg: exactToolMsg,
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: true,
+      settings: { prismbotWebGpu: true, prismbotWebGpuModel: 'auto' },
+      capabilities: mobileWebGpuCaps,
+      inferenceLoaders: {
+        importWebLlm: async () => {
+          skippedModelLoaderCalls++;
+          throw new Error('Should not load model when exact tool answers');
+        },
+      },
+      appendThoughtChunk(m, t) { m.thought += t; },
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(exactToolMsg.prismbotRoute.skipModel, true);
+  assert.equal(skippedModelLoaderCalls, 0);
+  assert.match(exactToolMsg.text, /425/);
+
+  // 59. Mixed Task, Creative Work, and Ambiguous Explanation Route to Local Inference
+  const mixedRoute = PBR.routeTask({
+    userText: 'Calculate 15 * 8 and draft a haiku about it',
+    localTools: [{ tool: 'calc', result: '120' }],
+  });
+  assert.equal(mixedRoute.skipModel, false);
+
+  const creativeRoute = PBR.routeTask({
+    userText: 'Write a short poem about winter rain.',
+  });
+  assert.equal(creativeRoute.intent, 'creative');
+  assert.equal(creativeRoute.skipModel, false);
+
+  const ambiguousExplainRoute = PBR.routeTask({
+    userText: 'Why do mirrors flip left and right but not up and down?',
+  });
+  assert.equal(ambiguousExplainRoute.skipModel, false);
+
+  // 60. Casual and Offline Requests Never Trigger Web Search
+  const casualOnlineRoute = PBR.routeTask({
+    userText: "Hey, how's your day going?",
+    internetEnabled: true,
+  });
+  assert.equal(casualOnlineRoute.intent, 'casual');
+  assert.equal(casualOnlineRoute.needsWebSearch, false);
+
+  const offlineFactualRoute = PBR.routeTask({
+    userText: 'Who is the CEO of Apple?',
+    internetEnabled: false,
+  });
+  assert.equal(offlineFactualRoute.needsWebSearch, false);
+
+  let casualWebFetchCount = 0;
+  const savedFetchCasual = global.fetch;
+  global.fetch = async () => {
+    casualWebFetchCount++;
+    return { ok: false, headers: { get: () => 'application/json' }, json: async () => ({}) };
+  };
+  await ask("Hey, how's it going?", [], { internet: true });
+  assert.equal(casualWebFetchCount, 0);
+  await ask('Who is the CEO of Apple?', [], { internet: false });
+  assert.equal(casualWebFetchCount, 0);
+  global.fetch = savedFetchCasual;
+
   console.log('All PrismBot 2.0 tests passed!');
 })();

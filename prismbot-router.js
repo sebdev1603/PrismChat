@@ -94,7 +94,7 @@
     }
 
     // Factual Questions
-    if (/^(?:who|what|when|where|which|name\s+the|define|what\s+is\s+the\s+(?:capital|population|ceo|founder|date|meaning))\b/i.test(lower) || (raw.endsWith('?') && raw.length < 140 && scores.mathematics < 2 && scores.coding < 2 && scores.reasoning < 1.5)) {
+    if (/^(?:who|what|when|where|which|name\s+the|define|what\s+is\s+the\s+(?:capital|population|ceo|founder|date|meaning))\b/i.test(lower) || (raw.endsWith('?') && raw.length < 140 && scores.mathematics < 2 && scores.coding < 2 && scores.reasoning < 1.5 && scores.casual < 2)) {
       scores.factual += 2.0;
       reasons.push('factual-interrogative');
     }
@@ -104,7 +104,7 @@
     }
 
     // Casual Conversation
-    if (/^(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|what'?s\s+up|thanks|thank\s+you|ok|okay|cool|nice|lol|haha|bye|goodbye)[!.,?\s]*$/i.test(lower)) {
+    if (/^(?:(?:hi|hello|hey|yo|sup),?\s+)?(?:good\s+(?:morning|afternoon|evening)|how\s+are\s+you|how(?:'s|\s+is)\s+(?:it|your\s+day)\s+going|what'?s\s+(?:up|new)|are\s+you\s+there)[!.,?\s]*$/i.test(lower) || /^(?:hi|hello|hey|yo|sup|thanks|thank\s+you|ok|okay|cool|nice|lol|haha|bye|goodbye)[!.,?\s]*$/i.test(lower)) {
       scores.casual += 3.5;
       reasons.push('casual-greeting');
     } else if (raw.split(/\s+/).length <= 5 && !raw.includes('?') && scores.coding === 0 && scores.mathematics === 0 && scores.document_analysis === 0 && scores.creative === 0) {
@@ -273,7 +273,10 @@
       (Array.isArray(localTools) && localTools.length > 0) || Boolean(textUtilOut);
     const hasAttachmentReports = Array.isArray(attachmentReports) && attachmentReports.length > 0;
 
-    const wantsDeepExplanation = /\b(explain|why|intuitively|intuition|proof|prove|derive|step[- ]by[- ]step|compare|contrast|analyze|analyse|insight|stand\s+out|trends?|anomal|recommend|write\s+a|story|essay|refactor|debug)\b/i.test(lower);
+    const wantsDeepExplanation =
+      intentInfo.intent === 'creative' ||
+      intentInfo.secondaryIntent === 'creative' ||
+      /\b(explain|why|intuitively|intuition|proof|prove|derive|step[- ]by[- ]step|compare|contrast|analyze|analyse|insight|stand\s+out|trends?|anomal|recommend|write\s+a|draft|compose|poem|haiku|metaphor|analogy|story|essay|email|blog|suggest|advice|how\s+should|what\s+does\s+that\s+mean|interpret|implications?|refactor|debug|also\s+(?:tell|give|write|explain|show|describe|list))\b/i.test(lower);
     const simpleFileSummaryOnly =
       hasAttachmentReports &&
       !wantsDeepExplanation &&
@@ -286,6 +289,7 @@
     const needsWebSearch = Boolean(
       internetEnabled &&
         !skipModel &&
+        intentInfo.intent !== 'casual' &&
         (explicitWebCue ||
           intentInfo.intent === 'factual' ||
           (intentInfo.intent === 'reasoning' && /\b(latest|current|news|today|202\d|real-?world|population|gdp)\b/i.test(lower)))
