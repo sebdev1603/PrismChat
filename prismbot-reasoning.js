@@ -248,10 +248,25 @@
       issues.push({ code: 'leaked-private-trace', message: 'Public answer contained raw <think> or <tool> tags.' });
     }
 
-    // 1. Coding check: balanced fenced code blocks
+    // 1. Coding check: balanced fenced code blocks + parse-only syntax check (no execution)
     const fenceCount = (cleaned.match(/```/g) || []).length;
     if (fenceCount % 2 !== 0) {
       issues.push({ code: 'unclosed-code-fence', message: 'Code block fence ``` is unclosed.' });
+    } else if (route?.intent === 'coding' && fenceCount >= 2) {
+      const blockRe = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+      for (const bm of cleaned.matchAll(blockRe)) {
+        const lang = (bm[1] || '').trim();
+        const code = bm[2] || '';
+        if (!lang || !code.trim()) continue;
+        const syntaxRes = checkCodeSyntaxStatic(code, lang);
+        if (syntaxRes.checked && !syntaxRes.ok) {
+          issues.push({
+            code: 'code-syntax-issue',
+            message: `Parse-only ${syntaxRes.language} syntax check failed: ${syntaxRes.issues[0]}`,
+          });
+          break;
+        }
+      }
     }
 
     // 2. Web grounding check: no fabricated external URLs
@@ -317,6 +332,282 @@
     };
   }
 
+  const HTML_VOID_TAGS = new Set([
+    'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+    'link', 'meta', 'param', 'source', 'track', 'wbr',
+  ]);
+
+  function normalizeCodeLanguage(lang = '') {
+    const l = String(lang || '').toLowerCase().trim();
+    if (l === 'js' || l === 'javascript' || l === 'mjs' || l === 'cjs' || l === 'jsx') return 'javascript';
+    if (l === 'ts' || l === 'typescript' || l === 'tsx') return 'typescript';
+    if (l === 'py' || l === 'python') return 'python';
+    if (l === 'html' || l === 'htm') return 'html';
+    if (l === 'css') return 'css';
+    if (l === 'sql') return 'sql';
+    return l || 'unknown';
+  }
+
+  /**
+   * Parse-only static syntax checker (zero code execution / zero eval).
+   * Supports Python, JavaScript/TypeScript, HTML, CSS, and SQL.
+   */
+  function checkCodeSyntaxStatic(code = '', language = '') {
+    const src = String(code || '');
+    const normLang = normalizeCodeLanguage(language);
+    const issues = [];
+    const supported = new Set(['javascript', 'typescript', 'python', 'html', 'css', 'sql']);
+    const checked = supported.has(normLang);
+
+    if (!src.trim()) {
+      return {
+        ok: false,
+        checked,
+        language: normLang,
+        issues: ['Empty code snippet.'],
+        parseOnly: true,
+        note: 'Parse-only static check; syntax validity alone does not prove behavioral correctness.',
+      };
+    }
+
+    if (normLang === 'html') {
+      const stripped = src
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+      const stack = [];
+      const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
+      for (const m of stripped.matchAll(tagRe)) {
+        const isClose = m[1] === '/';
+        const tag = m[2].toLowerCase();
+        const attrs = m[3] || '';
+        if (HTML_VOID_TAGS.has(tag) || (!isClose && /\/\s*$/.test(attrs))) continue;
+        if (!isClose) {
+          stack.push(tag);
+        } else {
+          if (stack.length === 0) {
+            issues.push(`Unexpected closing tag </${tag}>.`);
+            break;
+          }
+          const top = stack.pop();
+          if (top !== tag) {
+            issues.push(`Mismatched HTML tag: expected </${top}>, found </${tag}>.`);
+            break;
+          }
+        }
+      }
+      if (issues.length === 0 && stack.length > 0) {
+        issues.push(`Unclosed HTML tag <${stack[stack.length - 1]}>.`);
+      }
+      return {
+        ok: issues.length === 0,
+        checked: true,
+        language: normLang,
+        issues,
+        parseOnly: true,
+        note: 'Parse-only static check; syntax validity alone does not prove behavioral correctness.',
+      };
+    }
+
+    if (!checked) {
+      return {
+        ok: true,
+        checked: false,
+        language: normLang,
+        issues: [],
+        parseOnly: true,
+        note: 'Parse-only static check; syntax validity alone does not prove behavioral correctness.',
+      };
+    }
+
+    // Delimiter & string literal scanner for JS/TS, Python, CSS, SQL
+    const stack = [];
+    const pairs = { ')': '(', ']': '[', '}': '{' };
+    const openers = new Set(['(', '[', '{']);
+    let i = 0;
+    let quote = null; // "'", '"', '`', "'''", '"""'
+    let inLineComment = false;
+    let inBlockComment = false;
+    const isPy = normLang === 'python';
+    const isSql = normLang === 'sql';
+    const isJsLike = normLang === 'javascript' || normLang === 'typescript';
+
+    while (i < src.length) {
+      const ch = src[i];
+      const next = src[i + 1] || '';
+
+      if (inLineComment) {
+        if (ch === '\n') inLineComment = false;
+        i++;
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          i += 2;
+          continue;
+        }
+        i++;
+        continue;
+      }
+      if (quote) {
+        if (quote.length === 3) {
+          if (src.slice(i, i + 3) === quote) {
+            quote = null;
+            i += 3;
+            continue;
+          }
+          if (ch === '\\') {
+            i += 2;
+            continue;
+          }
+          i++;
+          continue;
+        }
+        if (!isSql && ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (isSql && ch === '\'' && next === '\'') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          quote = null;
+          i++;
+          continue;
+        }
+        if (ch === '\n' && quote !== '`') {
+          issues.push(`Unclosed string literal (${quote}).`);
+          quote = null;
+          break;
+        }
+        i++;
+        continue;
+      }
+
+      if (isPy && ch === '#') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (isJsLike && ch === '/' && next === '/') {
+        inLineComment = true;
+        i += 2;
+        continue;
+      }
+      if (isSql && ch === '-' && next === '-') {
+        inLineComment = true;
+        i += 2;
+        continue;
+      }
+      if (!isPy && ch === '/' && next === '*') {
+        inBlockComment = true;
+        i += 2;
+        continue;
+      }
+
+      if (isPy && (src.slice(i, i + 3) === '"""' || src.slice(i, i + 3) === "'''")) {
+        quote = src.slice(i, i + 3);
+        i += 3;
+        continue;
+      }
+      if (ch === '\'' || ch === '"' || (isJsLike && ch === '`')) {
+        quote = ch;
+        i++;
+        continue;
+      }
+
+      if (openers.has(ch)) {
+        stack.push(ch);
+      } else if (ch in pairs) {
+        if (stack.length === 0 || stack[stack.length - 1] !== pairs[ch]) {
+          issues.push(`Unmatched closing delimiter '${ch}'.`);
+          break;
+        }
+        stack.pop();
+      }
+      i++;
+    }
+
+    if (issues.length === 0 && quote) {
+      issues.push(`Unclosed string literal (${quote}).`);
+    }
+    if (issues.length === 0 && inBlockComment) {
+      issues.push('Unclosed block comment /* ... */.');
+    }
+    if (issues.length === 0 && stack.length > 0) {
+      issues.push(`Unclosed delimiter '${stack[stack.length - 1]}'.`);
+    }
+
+    // Language-specific static rules
+    if (issues.length === 0 && isPy) {
+      const lines = src.split(/\r?\n/);
+      let hasTabIndent = false;
+      let hasSpaceIndent = false;
+      let parenDepth = 0;
+      for (let li = 0; li < lines.length; li++) {
+        const line = lines[li];
+        const indentMatch = line.match(/^([ \t]+)/);
+        if (indentMatch && line.trim() && !line.trim().startsWith('#')) {
+          if (indentMatch[1].includes('\t')) hasTabIndent = true;
+          if (indentMatch[1].includes(' ')) hasSpaceIndent = true;
+        }
+        const noComment = line.replace(/#.*$/, '').trim();
+        if (
+          parenDepth === 0 &&
+          /^(?:async\s+def|def|class|if|elif|else|for|while|try|except|finally|with)\b/.test(noComment) &&
+          !noComment.endsWith(':') &&
+          !noComment.endsWith('\\')
+        ) {
+          // Only flag if line doesn't open an unclosed paren/bracket continued on next line
+          const opens = (noComment.match(/[(\[{]/g) || []).length;
+          const closes = (noComment.match(/[)\]}]/g) || []).length;
+          if (opens <= closes) {
+            issues.push(`Python line ${li + 1}: block header is missing trailing ':'.`);
+            break;
+          }
+        }
+        parenDepth += (noComment.match(/[(\[{]/g) || []).length - (noComment.match(/[)\]}]/g) || []).length;
+        if (parenDepth < 0) parenDepth = 0;
+      }
+      if (issues.length === 0 && hasTabIndent && hasSpaceIndent) {
+        issues.push('Python indentation mixes tabs and spaces.');
+      }
+    }
+
+    if (issues.length === 0 && normLang === 'css') {
+      const noComments = src.replace(/\/\*[\s\S]*?\*\//g, '');
+      const blockMatches = noComments.matchAll(/\{([^{}]*)\}/g);
+      for (const bm of blockMatches) {
+        const decls = bm[1].split(';').map((d) => d.trim()).filter(Boolean);
+        for (const decl of decls) {
+          if (!decl.includes(':')) {
+            issues.push(`CSS declaration missing ':': "${decl.slice(0, 40)}".`);
+            break;
+          }
+        }
+        if (issues.length > 0) break;
+      }
+    }
+
+    if (issues.length === 0 && isSql) {
+      const noComments = src.replace(/--.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+      if (/\bSELECT\b[\s\S]+\bWHERE\b/i.test(noComments) && !/\bFROM\b/i.test(noComments)) {
+        issues.push('SQL SELECT ... WHERE statement is missing FROM clause.');
+      }
+    }
+
+    return {
+      ok: issues.length === 0,
+      checked: true,
+      language: normLang,
+      issues,
+      parseOnly: true,
+      note: 'Parse-only static check; syntax validity alone does not prove behavioral correctness.',
+    };
+  }
+
   return {
     THINKING_MODES,
     computeReasoningBudget,
@@ -324,5 +615,6 @@
     planReasoning,
     sanitizePublicAnswer,
     verifyAnswer,
+    checkCodeSyntaxStatic,
   };
 });

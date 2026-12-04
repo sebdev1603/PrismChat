@@ -411,6 +411,75 @@
     return picked;
   }
 
+  function extractCodingConstraints(messages = []) {
+    const recent = (messages || []).slice(-12);
+    let language = null;
+    const interfaces = [];
+    const constraints = [];
+    const seenIfaces = new Set();
+    const seenConstraints = new Set();
+
+    const langPatterns = [
+      ['python', /\bpython\b|```(?:py|python)\b|\bdef\s+\w+\s*\(/i],
+      ['typescript', /\btypescript\b|```(?:ts|typescript|tsx)\b|\binterface\s+[A-Z]\w*/i],
+      ['javascript', /\bjavascript\b|```(?:js|javascript|jsx)\b|\bfunction\s+\w+\s*\(/i],
+      ['sql', /\bsql\b|```sql\b|\bSELECT\b[\s\S]{1,80}\bFROM\b/i],
+      ['html', /\bhtml\b|```html\b|<\/?[a-z]+[^>]*>/i],
+      ['css', /\bcss\b|```css\b/i],
+      ['rust', /\brust\b|```rust\b|\bfn\s+\w+\s*\(/i],
+      ['go', /\bgolang\b|```go\b|\bfunc\s+\w+\s*\(/i],
+    ];
+
+    for (const m of recent) {
+      if (!m || !m.text) continue;
+      const txt = String(m.text);
+
+      for (const [langName, pat] of langPatterns) {
+        if (pat.test(txt)) {
+          language = langName;
+          break;
+        }
+      }
+
+      const sigPatterns = [
+        /\bdef\s+[a-zA-Z_]\w*\s*\([^)\n]{0,100}\)/g,
+        /\bfunction\s+[a-zA-Z_]\w*\s*\([^)\n]{0,100}\)/g,
+        /\b(?:interface|class)\s+[A-Z]\w*(?:\s+extends\s+\w+)?/g,
+        /\bCREATE\s+TABLE\s+[a-zA-Z_]\w*\s*\([^)\n]{0,120}\)/gi,
+      ];
+      for (const sp of sigPatterns) {
+        for (const match of txt.matchAll(sp)) {
+          const sig = match[0].replace(/\s+/g, ' ').trim();
+          if (sig && !seenIfaces.has(sig)) {
+            seenIfaces.add(sig);
+            interfaces.push(sig);
+          }
+        }
+      }
+
+      if (m.role === 'user') {
+        const constraintMatches = txt.match(
+          /\b(?:no\s+external\s+(?:dependencies|libraries|packages)|without\s+external\s+(?:dependencies|libraries)|standard\s+library\s+only|pure\s+functions?|do\s+not\s+change\s+(?:the\s+)?(?:signature|interface|api)|keep\s+(?:the\s+)?(?:same\s+)?(?:signature|interface|api)|preserve\s+[^.!?\n]{3,60}|immutable|O\([^)]+\))/gi
+        );
+        if (constraintMatches) {
+          for (const cm of constraintMatches) {
+            const c = cm.trim();
+            if (!seenConstraints.has(c.toLowerCase())) {
+              seenConstraints.add(c.toLowerCase());
+              constraints.push(c);
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      language,
+      interfaces: interfaces.slice(-5),
+      constraints: constraints.slice(-5),
+    };
+  }
+
   function assembleConversationContext(
     chat,
     userText,
@@ -445,6 +514,7 @@
     const retrievedMessages = shiftInfo.shifted
       ? []
       : retrieveRelevantHistory(refInfo.resolvedText || userText, olderMessages, { topK: 3, maxChars: maxRetrievedChars });
+    const codingContext = extractCodingConstraints(nonEmptyMsgs);
 
     state.lastIntent = route?.intent || state.lastIntent;
     state.lastTopicTokens = tokenize(userText).slice(0, 8);
@@ -459,6 +529,7 @@
       latestCorrection,
       retrievedMessages,
       recentMessages,
+      codingContext,
       intentShifted: shiftInfo.shifted,
       shiftReason: shiftInfo.reason,
     };
@@ -468,6 +539,7 @@
     getOrCreateState,
     updateIncrementalSummary,
     extractActiveInstructions,
+    extractCodingConstraints,
     detectCorrection,
     resolveContextualReferences,
     detectIntentShift,

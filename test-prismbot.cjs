@@ -2092,5 +2092,130 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(mathExplainTurns, 2);
   assert.match(mathExplainMsg.text, /120/);
 
+  // 83. Parse-Only Static Syntax Checks Across Python, JavaScript, HTML, CSS & SQL (No Execution)
+  const pyGood = PBReas.checkCodeSyntaxStatic('def clamp(v, lo, hi):\n    return max(lo, min(hi, v))\n', 'python');
+  assert.equal(pyGood.ok, true);
+  assert.equal(pyGood.parseOnly, true);
+  assert.match(pyGood.note, /does not prove behavioral correctness/i);
+
+  const pyBad = PBReas.checkCodeSyntaxStatic('def clamp(v, lo, hi)\n    return v\n', 'python');
+  assert.equal(pyBad.ok, false);
+  assert.match(pyBad.issues[0], /missing trailing ':'/i);
+
+  // Syntactically valid but logically buggy Python passes parse-only check with explicit caveat
+  const pyLogicBug = PBReas.checkCodeSyntaxStatic('def is_even(n):\n    return n % 2 == 1\n', 'python');
+  assert.equal(pyLogicBug.ok, true);
+  assert.match(pyLogicBug.note, /syntax validity alone does not prove behavioral correctness/i);
+
+  const jsGood = PBReas.checkCodeSyntaxStatic('const sum = (xs) => xs.reduce((a, b) => a + b, 0);', 'javascript');
+  assert.equal(jsGood.ok, true);
+  const jsBad = PBReas.checkCodeSyntaxStatic('function broken(x) { return (x + 1; }', 'javascript');
+  assert.equal(jsBad.ok, false);
+
+  const htmlGood = PBReas.checkCodeSyntaxStatic('<section><h2>Stats</h2><img src="x.png"><p>Ok</p></section>', 'html');
+  assert.equal(htmlGood.ok, true);
+  const htmlBad = PBReas.checkCodeSyntaxStatic('<section><div><span>oops</div></section>', 'html');
+  assert.equal(htmlBad.ok, false);
+
+  const cssGood = PBReas.checkCodeSyntaxStatic('.card { display: flex; gap: 8px; }', 'css');
+  assert.equal(cssGood.ok, true);
+  const cssBad = PBReas.checkCodeSyntaxStatic('.card { display flex; }', 'css');
+  assert.equal(cssBad.ok, false);
+
+  const sqlGood = PBReas.checkCodeSyntaxStatic('SELECT id, total FROM orders WHERE total > 100;', 'sql');
+  assert.equal(sqlGood.ok, true);
+  const sqlBad = PBReas.checkCodeSyntaxStatic("SELECT id WHERE name = 'unclosed;", 'sql');
+  assert.equal(sqlBad.ok, false);
+
+  // 84. Preserve Language, Interfaces & Constraints Across Follow-Ups
+  let codingSysPrompt = '';
+  const codingFollowChat = {
+    id: 'chat-code-84',
+    messages: [
+      {
+        id: 'cu1',
+        role: 'user',
+        text: 'Write Python function `def normalize_scores(values):` with no external dependencies.',
+      },
+      {
+        id: 'ca1',
+        role: 'assistant',
+        text: '```python\ndef normalize_scores(values):\n    m = max(values)\n    return [v / m for v in values]\n```',
+      },
+      { id: 'cu2', role: 'user', text: 'Now handle empty lists without changing the signature.' },
+      { id: 'ca2', role: 'assistant', text: '', thought: '' },
+    ],
+  };
+  await PB.runChatStream({
+    chat: codingFollowChat,
+    assistantMsg: codingFollowChat.messages[3],
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: { prismbotWebGpuModel: 'auto', prismbotThinkingMode: 'fast' },
+      dotMemory: [],
+      webLlmEngine: {
+        chat: {
+          completions: {
+            async create(req) {
+              codingSysPrompt = req.messages[0].content;
+              return (async function* () {
+                yield { choices: [{ delta: { content: '```python\ndef normalize_scores(values):\n    if not values:\n        return []\n    m = max(values)\n    return [v / m for v in values]\n```' } }] };
+              })();
+            },
+          },
+        },
+      },
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.match(codingSysPrompt, /Target language: python/i);
+  assert.match(codingSysPrompt, /def normalize_scores\(values\)/);
+  assert.match(codingSysPrompt, /no external dependencies/i);
+
+  // 85. Static Verifier Catches Fenced Syntax Issue in Deep Mode Without Executing Code
+  let codeFixTurns = 0;
+  const codeFixMsg = { id: 'a-codefix', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-codefix', role: 'user', text: 'Debug this Python function and handle edge cases cleanly.', attachments: [] },
+        codeFixMsg,
+      ],
+    },
+    assistantMsg: codeFixMsg,
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: { prismbotThinkingMode: 'deep', prismbotWebGpuModel: 'auto' },
+      dotMemory: [],
+      webLlmEngine: {
+        chat: {
+          completions: {
+            async create() {
+              codeFixTurns++;
+              const body =
+                codeFixTurns === 1
+                  ? '```python\ndef safe_div(a, b)\n    return 0 if b == 0 else a / b\n```'
+                  : '```python\ndef safe_div(a, b):\n    return 0 if b == 0 else a / b\n```';
+              return (async function* () {
+                yield { choices: [{ delta: { content: body } }] };
+              })();
+            },
+          },
+        },
+      },
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(codeFixTurns, 2);
+  assert.match(codeFixMsg.text, /def safe_div\(a, b\):/);
+
   console.log('All PrismBot 2.0 tests passed!');
 })();

@@ -3743,6 +3743,15 @@
         `Optional Tool Calling: Only if you need extra data you don't have yet, output tool tag(s) by themselves: ${toolLines.join(' or ')}. Otherwise answer directly.`
       );
     }
+    if (contextBundle?.codingContext && (contextBundle.codingContext.language || contextBundle.codingContext.interfaces?.length || contextBundle.codingContext.constraints?.length)) {
+      const cc = contextBundle.codingContext;
+      const ccLines = [];
+      if (cc.language) ccLines.push(`- Target language: ${cc.language}`);
+      if (cc.interfaces?.length) ccLines.push(`- Preserve interfaces/signatures: ${cc.interfaces.join('; ')}`);
+      if (cc.constraints?.length) ccLines.push(`- Constraints: ${cc.constraints.join('; ')}`);
+      ccLines.push('- For debugging tasks, state root cause and minimal fix. Never claim to have executed generated code.');
+      parts.push('Coding Context & Constraints:\n' + ccLines.join('\n'));
+    }
     if (contextBundle?.activeInstructions?.length > 0) {
       parts.push(
         'Active User Instructions (Follow Strictly):\n' +
@@ -4243,6 +4252,10 @@
     verifyAnswer: (opts) =>
       typeof window !== 'undefined' && window.PrismBotReasoning
         ? window.PrismBotReasoning.verifyAnswer(opts)
+        : null,
+    checkCodeSyntaxStatic: (code, lang) =>
+      typeof window !== 'undefined' && window.PrismBotReasoning
+        ? window.PrismBotReasoning.checkCodeSyntaxStatic(code, lang)
         : null,
     sanitizePublicAnswer: (t) =>
       typeof window !== 'undefined' && window.PrismBotReasoning
