@@ -1806,15 +1806,17 @@
           renderPetFrame(ctx, spec, 'idle', 0, FRAME_COUNT);
           url = scratchCanvas.toDataURL();
         } else if (!url) {
+          const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
           const rowInfo = CODEX_V2_ROWS.find((r) => r.state === canonical);
-          const count = rowInfo ? Math.max(FRAME_COUNT, rowInfo.frames) : FRAME_COUNT;
+          const count = isMobile ? 6 : (rowInfo ? Math.max(FRAME_COUNT, rowInfo.frames) : FRAME_COUNT);
           const frames = [];
           for (let f = 0; f < count; f++) {
             renderPetFrame(ctx, spec, canonical, f, count);
             frames.push(ctx.getImageData(0, 0, SIZE, SIZE));
           }
           const fast = ['runRight', 'runLeft', 'jump', 'running', 'review'].includes(canonical);
-          url = encodeAnimatedGif(frames, SIZE, SIZE, fast ? 9 : 11);
+          const delayCs = isMobile ? (fast ? 11 : 14) : (fast ? 9 : 11);
+          url = encodeAnimatedGif(frames, SIZE, SIZE, delayCs);
         }
         Object.defineProperty(result, motion, { value: url });
         return url;

@@ -2288,7 +2288,7 @@
     return row;
   }
 
-  function renderMarkdownInto(container, text) {
+  function renderMarkdownInto(container, text, skipHighlight = false) {
     if (window.marked) {
       window.marked.setOptions({
         breaks: true,
@@ -2298,13 +2298,13 @@
       const safeMd = text.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
       container.innerHTML = window.marked.parse(safeMd);
 
-      // Enhance code blocks with header + Copy button + highlight.js
+      // Enhance code blocks with header + Copy button + highlight.js (deferred during streaming)
       container.querySelectorAll('pre').forEach((pre) => {
         const codeEl = pre.querySelector('code');
         const langMatch = codeEl?.className.match(/language-([\w+-]+)/);
         const lang = langMatch ? langMatch[1] : 'code';
 
-        if (window.hljs && codeEl) {
+        if (!skipHighlight && window.hljs && codeEl) {
           try {
             window.hljs.highlightElement(codeEl);
           } catch {
@@ -3049,10 +3049,15 @@
   function updateStreamingMessageDOM(assistantMsg) {
     if (pendingStreamPaints.has(assistantMsg)) return;
     pendingStreamPaints.add(assistantMsg);
-    requestAnimationFrame(() => {
-      pendingStreamPaints.delete(assistantMsg);
-      if (assistantMsg.isStreaming) paintStreamingMessage(assistantMsg);
-    });
+    const delay = window.innerWidth <= 768 ? 90 : 0;
+    const schedule = () => {
+      requestAnimationFrame(() => {
+        pendingStreamPaints.delete(assistantMsg);
+        if (assistantMsg.isStreaming) paintStreamingMessage(assistantMsg);
+      });
+    };
+    if (delay > 0) setTimeout(schedule, delay);
+    else schedule();
   }
 
   function paintStreamingMessage(assistantMsg) {
@@ -3095,7 +3100,7 @@
 
     const md = body.querySelector('.markdown-body');
     if (md) {
-      renderMarkdownInto(md, assistantMsg.text);
+      renderMarkdownInto(md, assistantMsg.text, true);
     }
 
     // Keep pinned to bottom if user is already near bottom
@@ -4509,15 +4514,24 @@
       }
     });
 
+    const isMobilePerf = window.matchMedia('(max-width: 768px), (pointer: coarse)').matches;
     let t = 0;
-    let frame;
-    function tick() {
+    let frame = 0;
+    let lastTickTs = 0;
+    let isVisible = true;
+    function tick(now = 0) {
+      if (document.hidden || !isVisible || els.welcomeScreen.classList.contains('hidden')) {
+        frame = 0;
+        return;
+      }
       frame = requestAnimationFrame(tick);
+      if (isMobilePerf && now - lastTickTs < 44) return;
+      lastTickTs = now;
 
-      t += 0.032;
+      t += isMobilePerf ? 0.048 : 0.032;
 
-      // Subtle fluid gradient rotation
-      if (grad) {
+      // Subtle fluid gradient rotation (skip on mobile to avoid SVG filter re-rasterization)
+      if (grad && !isMobilePerf) {
         const gx = 60 + Math.cos(t * 0.5) * 46;
         const gy = 60 + Math.sin(t * 0.5) * 46;
         grad.setAttribute('x1', (120 - gx).toFixed(1));
@@ -4591,9 +4605,20 @@
     }
 
     new IntersectionObserver(([entry]) => {
+      isVisible = entry.isIntersecting;
       cancelAnimationFrame(frame);
-      if (entry.isIntersecting) frame = requestAnimationFrame(tick);
+      frame = 0;
+      if (isVisible && !document.hidden) frame = requestAnimationFrame(tick);
     }).observe(iconWrap);
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      } else if (isVisible && !frame && !els.welcomeScreen.classList.contains('hidden')) {
+        frame = requestAnimationFrame(tick);
+      }
+    });
   }
 
   // -------------------- AI Pet Characters & Animated GIF Stage --------------------
@@ -4682,7 +4707,19 @@
     state.pet.currentAnim = valid;
     const gifs = window.PrismPet.generatePetGifs(pet);
     if (els.petStageGif) {
-      els.petStageGif.src = gifs[valid] || gifs.idle;
+      if (valid === 'idle' && window.innerWidth <= 768 && !els.petStageGif.dataset.gifReady) {
+        els.petStageGif.src = gifs.still;
+        const warmGif = () => {
+          if (state.pet.currentAnim === 'idle' && getActivePet()?.id === pet.id) {
+            els.petStageGif.src = gifs.idle;
+            els.petStageGif.dataset.gifReady = '1';
+          }
+        };
+        if (window.requestIdleCallback) window.requestIdleCallback(warmGif, { timeout: 600 });
+        else setTimeout(warmGif, 120);
+      } else {
+        els.petStageGif.src = gifs[valid] || gifs.idle;
+      }
     }
     if (els.petStageState) {
       els.petStageState.textContent = valid === 'runRight' || valid === 'runLeft' ? 'run' : valid;
@@ -4727,8 +4764,8 @@
     }, targetState === 'failed' ? 3000 : 2500);
   }
 
-  // 16-direction cursor-look tracking (matching ChatGPT/Codex Dots V2)
-  (() => {
+  // 16-direction cursor-look tracking (desktop pointer only; skip on touch devices)
+  if (!window.matchMedia('(pointer: coarse)').matches) {
     let lookResetTimer = null;
     let lookRaf = 0;
     document.addEventListener('pointermove', (e) => {
@@ -4767,7 +4804,7 @@
         }, 1100);
       });
     });
-  })();
+  }
 
   function showPetBubble(text) {
     if (!els.petBubble) return;
