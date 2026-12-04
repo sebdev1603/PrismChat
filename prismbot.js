@@ -1264,6 +1264,9 @@
   }
 
   function updateRollingSummary(chat) {
+    if (typeof window !== 'undefined' && window.PrismBotContext) {
+      return window.PrismBotContext.updateIncrementalSummary(chat).summary;
+    }
     const msgs = Array.isArray(chat?.messages) ? chat.messages : [];
     if (msgs.length <= 12) return chat?.prismbotSummary || '';
     const older = msgs.slice(0, -8);
@@ -3209,7 +3212,26 @@
         '🌐 **Internet access is currently unchecked.** Check the **🌐 Internet** box in the composer toolbar below if you want me to search the web or navigate to that page.';
     }
 
-    updateRollingSummary(chat);
+    const contextApi = typeof window !== 'undefined' ? window.PrismBotContext : null;
+    const contextBundle = contextApi
+      ? contextApi.assembleConversationContext(chat, userText, { route })
+      : null;
+    if (contextBundle) {
+      assistantMsg.prismbotContext = {
+        intentShifted: contextBundle.intentShifted,
+        resolved: contextBundle.resolvedUserText !== userText,
+        activeInstructions: contextBundle.activeInstructions.length,
+        isCorrection: Boolean(contextBundle.latestCorrection?.isCorrection),
+      };
+      if (contextBundle.processedDelta > 0) {
+        logThought(`• Context: incrementally summarized ${contextBundle.processedDelta} older message(s).`);
+      }
+      if (contextBundle.activeInstructions.length > 0) {
+        logThought(`• Context: retaining ${contextBundle.activeInstructions.length} active user instruction(s).`);
+      }
+    } else {
+      updateRollingSummary(chat);
+    }
 
     // 3. Prioritize Genuine Language Model Inference (unless deterministic tool already satisfied the request)
     if (!navBlockedNotice && (!route.skipModel || Boolean(runtime.webLlmEngine))) {
@@ -3236,11 +3258,12 @@
         localTools,
         attachmentReports,
         webData,
-        chat.prismbotSummary || '',
+        contextBundle?.rollingSummary ?? (chat.prismbotSummary || ''),
         internetEnabled,
         sessionFacts,
         datasetExemplars,
-        reasoningPlan
+        reasoningPlan,
+        contextBundle
       );
 
       if (runtime.webLlmEngine || (runtime.settings && runtime.settings.prismbotWebGpu === true && isDesktopWebGpuEligible())) {
@@ -3258,6 +3281,7 @@
           localTools,
           webData,
           attachmentReports,
+          contextBundle,
         });
         if (webGpuOk) {
           runtime.markThinkingDone(assistantMsg);
@@ -3496,7 +3520,8 @@
     internetEnabled = false,
     sessionFacts = [],
     datasetExemplars = [],
-    reasoningPlan = null
+    reasoningPlan = null,
+    contextBundle = null
   ) {
     const parts = [
       'You are PrismBot 2.0, an independent, accurate, and helpful AI assistant built into PrismChat (separate from Gemini). Ground your answers in the provided tool results, file analyses, and web sources.',
@@ -3562,6 +3587,24 @@
       }
       parts.push(
         `Optional Tool Calling: Only if you need extra data you don't have yet, output tool tag(s) by themselves: ${toolLines.join(' or ')}. Otherwise answer directly.`
+      );
+    }
+    if (contextBundle?.activeInstructions?.length > 0) {
+      parts.push(
+        'Active User Instructions (Follow Strictly):\n' +
+          contextBundle.activeInstructions.map((inst) => `- ${inst}`).join('\n')
+      );
+    }
+    if (contextBundle?.corrections?.length > 0) {
+      parts.push(
+        'User Corrections (Honor Strictly):\n' +
+          contextBundle.corrections.map((c) => `- ${c.raw}`).join('\n')
+      );
+    }
+    if (contextBundle?.retrievedMessages?.length > 0) {
+      parts.push(
+        'Relevant Earlier Turns:\n' +
+          contextBundle.retrievedMessages.map((m) => `- ${m.role}: ${m.text}`).join('\n')
       );
     }
     if (reasoningPlan?.promptGuidance) {
@@ -3746,6 +3789,7 @@
     localTools = [],
     webData = null,
     attachmentReports = [],
+    contextBundle = null,
   }) {
     const injectedEngine = runtime.webLlmEngine || null;
     if (!injectedEngine && !isDesktopWebGpuEligible()) return false;
@@ -3818,7 +3862,10 @@
 
         if (signal.aborted) return true;
         const turnMessages = [{ role: 'system', content: systemPrompt }];
-        for (const m of (chat.messages || []).slice(-12)) {
+        const recentSource = Array.isArray(contextBundle?.recentMessages)
+          ? contextBundle.recentMessages
+          : (chat.messages || []).slice(-12);
+        for (const m of recentSource) {
           if (!m || m.id === assistantMsg.id) continue;
           const text = (m.text || '').trim();
           if (!text) continue;
@@ -4153,6 +4200,18 @@
       typeof window !== 'undefined' && window.PrismBotTools
         ? window.PrismBotTools.executeToolWorkflow(c, o)
         : Promise.resolve({ results: [], observationText: '', aborted: false, limitReached: false }),
+    assembleConversationContext: (chat, text, opts) =>
+      typeof window !== 'undefined' && window.PrismBotContext
+        ? window.PrismBotContext.assembleConversationContext(chat, text, opts)
+        : null,
+    resolveContextualReferences: (text, hist, st) =>
+      typeof window !== 'undefined' && window.PrismBotContext
+        ? window.PrismBotContext.resolveContextualReferences(text, hist, st)
+        : { resolvedText: text, referencedEntities: [] },
+    detectCorrection: (text, hist, st) =>
+      typeof window !== 'undefined' && window.PrismBotContext
+        ? window.PrismBotContext.detectCorrection(text, hist, st)
+        : { isCorrection: false, correctedFrom: '', correctedTo: '', raw: '' },
     loadDatasetPack,
     getDatasetPackCount,
     createThinkTagParser,
