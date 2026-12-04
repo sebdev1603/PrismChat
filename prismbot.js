@@ -127,7 +127,7 @@
     return res;
   }
 
-  function evaluateMathExpression(expr) {
+  function evaluateMathExpressionDetailed(expr) {
     const cleaned = String(expr || '').replace(/,/g, (m, offset, str) => {
       // Preserve commas used as function argument separators; strip thousands separators like 1,000
       const prev = str[offset - 1];
@@ -135,8 +135,9 @@
       if (/\d/.test(prev) && /^\d{3}(?!\d)/.test(next)) return '';
       return ',';
     }).trim();
-    if (!cleaned || cleaned.length > 220) return null;
-    if (!/^[a-zA-Z0-9+\-*/%^!(),.\s]+$/.test(cleaned)) return null;
+    const syntaxErr = { ok: false, domainError: false, error: 'Invalid syntax' };
+    if (!cleaned || cleaned.length > 220) return syntaxErr;
+    if (!/^[a-zA-Z0-9+\-*/%^!(),.\s]+$/.test(cleaned)) return syntaxErr;
 
     const rawTokens = [];
     let i = 0;
@@ -150,7 +151,7 @@
         let numStr = '';
         while (i < cleaned.length && /[0-9.]/.test(cleaned[i])) numStr += cleaned[i++];
         const val = Number(numStr);
-        if (!Number.isFinite(val)) return null;
+        if (!Number.isFinite(val)) return syntaxErr;
         rawTokens.push({ type: 'num', value: val });
         continue;
       }
@@ -163,7 +164,7 @@
         } else if (Object.hasOwn(MATH_FUNCS, lower)) {
           rawTokens.push({ type: 'fn', value: lower });
         } else {
-          return null;
+          return syntaxErr;
         }
         continue;
       }
@@ -172,9 +173,9 @@
         i++;
         continue;
       }
-      return null;
+      return syntaxErr;
     }
-    if (!rawTokens.length) return null;
+    if (!rawTokens.length) return syntaxErr;
 
     // Insert implicit multiplication: 2(3+4), (2)(3), 3pi, 2sqrt(9), 3!(2)
     const tokens = [];
@@ -211,29 +212,28 @@
     }
 
     function parseTerm() {
-      let left = parsePower();
+      let left = parseUnary();
       while (peek()?.type === 'op' && (peek().value === '*' || peek().value === '/' || peek().value === '%')) {
         const op = consume().value;
-        const right = parsePower();
+        const right = parseUnary();
         if (op === '*') left *= right;
         else if (op === '/') {
-          if (right === 0) throw new Error('Division by zero');
+          if (right === 0) {
+            const err = new Error('Division by zero is undefined.');
+            err.domainError = true;
+            throw err;
+          }
           left /= right;
         } else {
-          if (right === 0) throw new Error('Modulo by zero');
+          if (right === 0) {
+            const err = new Error('Modulo by zero is undefined.');
+            err.domainError = true;
+            throw err;
+          }
           left %= right;
         }
       }
       return left;
-    }
-
-    function parsePower() {
-      const base = parseUnary();
-      if (peek()?.type === 'op' && peek().value === '^') {
-        consume();
-        return Math.pow(base, parsePower());
-      }
-      return base;
     }
 
     function parseUnary() {
@@ -242,7 +242,16 @@
         const val = parseUnary();
         return op === '-' ? -val : val;
       }
-      return parsePostfix();
+      return parsePower();
+    }
+
+    function parsePower() {
+      const base = parsePostfix();
+      if (peek()?.type === 'op' && peek().value === '^') {
+        consume();
+        return Math.pow(base, parseUnary());
+      }
+      return base;
     }
 
     function parsePostfix() {
@@ -278,6 +287,21 @@
         consume();
         if (spec.arity === -1 && args.length < 1) throw new Error('Expected at least 1 arg');
         if (spec.arity >= 0 && args.length !== spec.arity) throw new Error('Wrong arg count');
+        if (fnName === 'sqrt' && args[0] < 0) {
+          const err = new Error(`Real-domain error: sqrt(${args[0]}) is not a real number.`);
+          err.domainError = true;
+          throw err;
+        }
+        if ((fnName === 'log' || fnName === 'log2' || fnName === 'ln') && args[0] <= 0) {
+          const err = new Error(`Real-domain error: ${fnName}(${args[0]}) requires a positive argument.`);
+          err.domainError = true;
+          throw err;
+        }
+        if ((fnName === 'asin' || fnName === 'acos') && (args[0] < -1 || args[0] > 1)) {
+          const err = new Error(`Real-domain error: ${fnName}(${args[0]}) requires an argument in [-1, 1].`);
+          err.domainError = true;
+          throw err;
+        }
         return spec.fn(...args);
       }
       if (tok.type === 'op' && tok.value === '(') {
@@ -292,11 +316,23 @@
 
     try {
       const res = parseExpr();
-      if (pos !== tokens.length || !Number.isFinite(res)) return null;
-      return Math.round(res * 1e10) / 1e10;
-    } catch {
-      return null;
+      if (pos !== tokens.length) return { ok: false, domainError: false, error: 'Invalid syntax' };
+      if (!Number.isFinite(res)) {
+        return { ok: false, domainError: true, error: 'Result is undefined or out of finite numeric range.' };
+      }
+      return { ok: true, value: Math.round(res * 1e10) / 1e10 };
+    } catch (err) {
+      return {
+        ok: false,
+        domainError: Boolean(err?.domainError),
+        error: err?.message || 'Evaluation failed',
+      };
     }
+  }
+
+  function evaluateMathExpression(expr) {
+    const res = evaluateMathExpressionDetailed(expr);
+    return res.ok ? res.value : null;
   }
 
   function maskNonMathTokens(text) {
@@ -307,11 +343,14 @@
       .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, (m) => ' '.repeat(m.length));
   }
 
-  function extractMathExpressions(text) {
+  function extractMathExpressions(text, { includeDomainErrors = false } = {}) {
     const masked = maskNonMathTokens(text);
-    const fnPattern = '(?:sqrt|cbrt|asin|acos|atan|sin|cos|tan|abs|round|floor|ceil|log2|log|ln|exp|pow|min|max|pi|tau|phi|e)';
+    const fnNames = 'sqrt|cbrt|asin|acos|atan|sin|cos|tan|abs|round|floor|ceil|log2|log|ln|exp|pow|min|max';
+    const constNames = 'pi|tau|phi';
+    const fnPattern = `(?:${fnNames}|${constNames}|e)`;
+    const exprBody = `(?:\\s*(?:\\d*(?:${constNames})\\b|\\d+e(?![a-zA-Z])|\\b(?:${fnNames}|${constNames}|e)\\b|[0-9+\\-*/%^!(),.]))*`;
     const exprRegex = new RegExp(
-      `(?:${fnPattern}\\s*\\([^()]+(?:\\([^()]*\\)[^()]*)*\\)|[0-9(+-])(?:[0-9a-zA-Z+\\-*/%^!(),.\\s])*`,
+      `(?:\\b(?:${fnNames})\\s*\\([^()]+(?:\\([^()]*\\)[^()]*)*\\)|[0-9(+-])${exprBody}`,
       'gi'
     );
     const matches = masked.match(exprRegex) || [];
@@ -323,9 +362,11 @@
       if (!hasOpOrFn) continue;
       // Avoid plain hyphenated words or single negative numbers without operators
       if (/^-\d+(?:\.\d+)?$/.test(cand)) continue;
-      const val = evaluateMathExpression(cand);
-      if (val !== null) {
-        results.push({ expr: cand, value: val });
+      const res = evaluateMathExpressionDetailed(cand);
+      if (res.ok) {
+        results.push({ expr: cand, value: res.value });
+      } else if (includeDomainErrors && res.domainError) {
+        results.push({ expr: cand, domainError: true, error: res.error });
       }
     }
     return results;
@@ -574,7 +615,7 @@
     return '';
   }
 
-  function convertSingleUnit(val, fromRaw, toRaw) {
+  function convertSingleUnitDetailed(val, fromRaw, toRaw) {
     const fTemp = normalizeTempUnit(fromRaw);
     const tTemp = normalizeTempUnit(toRaw);
     if (fTemp && tTemp) {
@@ -585,15 +626,29 @@
       if (tTemp === 'f') out = (cVal * 9) / 5 + 32;
       else if (tTemp === 'k') out = cVal + 273.15;
       const lbl = { c: '°C', f: '°F', k: 'K' };
-      return `${val} ${lbl[fTemp]} = ${Math.round(out * 10000) / 10000} ${lbl[tTemp]}`;
+      return { ok: true, formatted: `${val} ${lbl[fTemp]} = ${Math.round(out * 10000) / 10000} ${lbl[tTemp]}` };
     }
     const fSpec = UNIT_REGISTRY[fromRaw.toLowerCase()];
     const tSpec = UNIT_REGISTRY[toRaw.toLowerCase()];
-    if (fSpec && tSpec && fSpec.dim === tSpec.dim) {
-      const out = (val * fSpec.factor) / tSpec.factor;
-      return `${val} ${fSpec.label} = ${Math.round(out * 10000) / 10000} ${tSpec.label}`;
+    const fDim = fTemp ? 'temperature' : fSpec?.dim || null;
+    const tDim = tTemp ? 'temperature' : tSpec?.dim || null;
+    if (fDim && tDim) {
+      if (fDim === tDim && fSpec && tSpec) {
+        const out = (val * fSpec.factor) / tSpec.factor;
+        return { ok: true, formatted: `${val} ${fSpec.label} = ${Math.round(out * 10000) / 10000} ${tSpec.label}` };
+      }
+      return {
+        ok: false,
+        incompatible: true,
+        error: `Incompatible units: cannot convert ${fDim} (${fromRaw}) to ${tDim} (${toRaw}).`,
+      };
     }
-    return null;
+    return { ok: false, incompatible: false, error: null };
+  }
+
+  function convertSingleUnit(val, fromRaw, toRaw) {
+    const res = convertSingleUnitDetailed(val, fromRaw, toRaw);
+    return res.ok ? res.formatted : null;
   }
 
   // -------------------- Number Theory & Base Conversions --------------------
@@ -925,16 +980,19 @@
       notes.push({ tool: 'Algebra Solver', result: `${eqRes.solution} (${eqRes.steps})` });
     }
 
-    // 3. Universal Unit Converter (supports multiple conversions in one prompt)
+    // 3. Universal Unit Converter (supports multiple conversions and incompatible unit errors)
     const convMatches = text.matchAll(/(-?\d+(?:\.\d+)?)\s*°?\s*([a-zA-Z/]+)\s+(?:to|in|into|as)\s+°?\s*([a-zA-Z/]+)/gi);
     const seenConv = new Set();
     for (const cm of convMatches) {
       const val = Number(cm[1]);
       if (!Number.isFinite(val)) continue;
-      const converted = convertSingleUnit(val, cm[2], cm[3]);
-      if (converted && !seenConv.has(converted)) {
-        seenConv.add(converted);
-        notes.push({ tool: 'Unit Converter', result: converted });
+      const convRes = convertSingleUnitDetailed(val, cm[2], cm[3]);
+      if (convRes.ok && !seenConv.has(convRes.formatted)) {
+        seenConv.add(convRes.formatted);
+        notes.push({ tool: 'Unit Converter', result: convRes.formatted });
+      } else if (convRes.incompatible && !seenConv.has(convRes.error)) {
+        seenConv.add(convRes.error);
+        notes.push({ tool: 'Unit Converter', result: convRes.error });
       }
     }
 
@@ -1128,8 +1186,8 @@
       notes.push({ tool: 'Base Converter', result: `${binToDecM[1]}₂ = ${parseInt(binToDecM[1], 2)}` });
     }
 
-    // 6. Statistics
-    if (/\b(average|mean|median|sum|min|max|stats|statistics|std|standard deviation)\b/i.test(text)) {
+    // 6. Statistics, Probability & Geometry
+    if (/\b(average|mean|median|mode|variance|sum|min|max|stats|statistics|std|standard deviation)\b/i.test(text)) {
       const nums = (maskNonMathTokens(text).match(/-?\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
       if (nums.length >= 2) {
         const sorted = [...nums].sort((a, b) => a - b);
@@ -1137,19 +1195,98 @@
         const mean = sum / nums.length;
         const mid = Math.floor(sorted.length / 2);
         const median = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-        const std = Math.sqrt(nums.reduce((acc, n) => acc + Math.pow(n - mean, 2), 0) / nums.length);
+        const sqDiff = nums.reduce((acc, n) => acc + Math.pow(n - mean, 2), 0);
+        const popStd = Math.sqrt(sqDiff / nums.length);
+        const sampleStd = nums.length > 1 ? Math.sqrt(sqDiff / (nums.length - 1)) : 0;
+        const round4 = (n) => Math.round(n * 1e4) / 1e4;
         notes.push({
           tool: 'Statistics',
-          result: `count=${nums.length}, sum=${Math.round(sum * 1e4) / 1e4}, mean=${Math.round(mean * 1e4) / 1e4}, median=${Math.round(median * 1e4) / 1e4}, min=${sorted[0]}, max=${sorted[sorted.length - 1]}, std=${Math.round(std * 1e4) / 1e4}`,
+          result: `count=${nums.length}, sum=${round4(sum)}, mean=${round4(mean)}, median=${round4(median)}, min=${sorted[0]}, max=${sorted[sorted.length - 1]}, pop_std=${round4(popStd)}, sample_std=${round4(sampleStd)} (Assumptions: exact input values; both population ÷N and sample ÷(N-1) spread reported)`,
+        });
+      }
+    }
+
+    const combM =
+      text.match(/\b(?:C\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)|(-?\d+)\s+choose\s+(-?\d+))/i) ||
+      text.match(/\bcombinations?\s+(?:of\s+)?(-?\d+)\s+(?:choose|take)\s+(-?\d+)/i);
+    if (combM) {
+      const n = Number(combM[1] ?? combM[3]);
+      const k = Number(combM[2] ?? combM[4]);
+      if (!Number.isInteger(n) || !Number.isInteger(k) || n < 0 || k < 0 || k > n) {
+        notes.push({ tool: 'Combinatorics', result: `Domain error: C(${n}, ${k}) requires integers with 0 ≤ k ≤ n.` });
+      } else {
+        const kEff = Math.min(k, n - k);
+        let res = 1;
+        for (let i = 1; i <= kEff; i++) res = (res * (n - kEff + i)) / i;
+        notes.push({ tool: 'Combinatorics', result: `C(${n}, ${k}) = ${Math.round(res)} (Assumptions: unordered combinations without replacement)` });
+      }
+    }
+
+    const permM =
+      text.match(/\bP\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/) ||
+      text.match(/\bpermutations?\s+(?:of\s+)?(-?\d+)\s+(?:take|choose|pick)\s+(-?\d+)/i);
+    if (permM) {
+      const n = Number(permM[1]);
+      const k = Number(permM[2]);
+      if (!Number.isInteger(n) || !Number.isInteger(k) || n < 0 || k < 0 || k > n) {
+        notes.push({ tool: 'Combinatorics', result: `Domain error: P(${n}, ${k}) requires integers with 0 ≤ k ≤ n.` });
+      } else {
+        let res = 1;
+        for (let i = 0; i < k; i++) res *= (n - i);
+        notes.push({ tool: 'Combinatorics', result: `P(${n}, ${k}) = ${res} (Assumptions: ordered permutations without replacement)` });
+      }
+    }
+
+    const circleM = text.match(/\bcircle\b[\s\S]{0,40}?\b(radius|diameter)\s*(?:=|of|is)?\s*(-?\d+(?:\.\d+)?)/i);
+    if (circleM) {
+      const val = Number(circleM[2]);
+      if (val <= 0) {
+        notes.push({ tool: 'Geometry', result: 'Domain error: circle radius/diameter must be positive.' });
+      } else {
+        const r = circleM[1].toLowerCase() === 'diameter' ? val / 2 : val;
+        const round4 = (n) => Math.round(n * 1e4) / 1e4;
+        notes.push({
+          tool: 'Geometry',
+          result: `Circle (radius=${r}): area=${round4(Math.PI * r * r)}, circumference=${round4(2 * Math.PI * r)} (Assumptions: Euclidean plane geometry)`,
+        });
+      }
+    }
+
+    const rightTriM = text.match(/\bright\s+triangle\b[\s\S]{0,40}?(?:legs|sides)\s*(?:of|are|=)?\s*(\d+(?:\.\d+)?)\s*(?:and|,)\s*(\d+(?:\.\d+)?)/i);
+    if (rightTriM) {
+      const a = Number(rightTriM[1]);
+      const b = Number(rightTriM[2]);
+      const round4 = (n) => Math.round(n * 1e4) / 1e4;
+      notes.push({
+        tool: 'Geometry',
+        result: `Right triangle (legs ${a}, ${b}): hypotenuse=${round4(Math.hypot(a, b))}, area=${round4(0.5 * a * b)} (Assumptions: Euclidean right triangle; given sides are the two perpendicular legs)`,
+      });
+    }
+
+    const sphereM = text.match(/\bsphere\b[\s\S]{0,40}?\b(radius|diameter)\s*(?:=|of|is)?\s*(-?\d+(?:\.\d+)?)/i);
+    if (sphereM) {
+      const val = Number(sphereM[2]);
+      if (val <= 0) {
+        notes.push({ tool: 'Geometry', result: 'Domain error: sphere radius/diameter must be positive.' });
+      } else {
+        const r = sphereM[1].toLowerCase() === 'diameter' ? val / 2 : val;
+        const round4 = (n) => Math.round(n * 1e4) / 1e4;
+        notes.push({
+          tool: 'Geometry',
+          result: `Sphere (radius=${r}): volume=${round4((4 / 3) * Math.PI * r * r * r)}, surface_area=${round4(4 * Math.PI * r * r)} (Assumptions: Euclidean 3D geometry)`,
         });
       }
     }
 
     // 7. Full Math Expression Evaluator (only if not already solved as an equation)
     if (!eqRes) {
-      const mathHits = extractMathExpressions(text);
+      const mathHits = extractMathExpressions(text, { includeDomainErrors: true });
       for (const mh of mathHits.slice(0, 2)) {
-        notes.push({ tool: 'Calculator', result: `${mh.expr} = ${mh.value}` });
+        if (mh.domainError) {
+          notes.push({ tool: 'Math Domain Check', result: `${mh.expr} → ${mh.error}` });
+        } else {
+          notes.push({ tool: 'Calculator', result: `${mh.expr} = ${mh.value}` });
+        }
       }
     }
 
@@ -3565,7 +3702,10 @@
       );
     }
     if (localTools.length > 0) {
-      parts.push('Local Tool Results (verified):\n' + localTools.map((t) => `- ${t.tool}: ${t.result}`).join('\n'));
+      parts.push(
+        'Local Tool Results (verified — explain clearly without changing any verified numerical values, and separate assumptions from computed quantities):\n' +
+          localTools.map((t) => `- ${t.tool}: ${t.result}`).join('\n')
+      );
     }
     if (attachmentReports.length > 0) {
       parts.push('Attached File Analysis:\n' + attachmentReports.join('\n\n').slice(0, 7500));

@@ -2004,5 +2004,93 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(absentRes.confidence, 'low');
   PBRAG.clearIndex();
 
+  // 78. Verified Math Precedence: Unary Minus vs Exponentiation & Right-Associativity
+  assert.equal(PB.evaluateMathExpression('-3^2'), -9);
+  assert.equal(PB.evaluateMathExpression('(-3)^2'), 9);
+  assert.equal(PB.evaluateMathExpression('2^-3'), 0.125);
+  assert.equal(PB.evaluateMathExpression('2^3^2'), 512);
+
+  // 79. Math Domain Errors & Incompatible Units
+  const divZero = await ask('Calculate 10 / 0');
+  assert.match(divZero.assistantMsg.text, /Division by zero/i);
+
+  const negSqrt = await ask('Calculate sqrt(-9)');
+  assert.match(negSqrt.assistantMsg.text, /Real-domain error/i);
+
+  const badUnits = await ask('Convert 10 kg to meters');
+  assert.match(badUnits.assistantMsg.text, /Incompatible units/i);
+
+  const goodTemp = await ask('Convert 100 C to F');
+  assert.match(goodTemp.assistantMsg.text, /212 °F/);
+
+  // 80. Multiple Solutions & No Solution Equations
+  const quadMulti = await ask('Solve x^2 - 5x + 6 = 0');
+  assert.match(quadMulti.assistantMsg.text, /x = 3 or x = 2/);
+
+  const linearNone = await ask('Solve x + 1 = x + 2');
+  assert.match(linearNone.assistantMsg.text, /No solution/i);
+
+  // 81. Statistics, Combinatorics & Geometry with Explicit Assumptions
+  const statsRes = await ask('Find mean and standard deviation of 2, 4, 4, 4, 5, 5, 7, 9');
+  assert.match(statsRes.assistantMsg.text, /mean=5/);
+  assert.match(statsRes.assistantMsg.text, /pop_std=2/);
+  assert.match(statsRes.assistantMsg.text, /sample_std=2\.1381/);
+  assert.match(statsRes.assistantMsg.text, /Assumptions:/i);
+
+  const combRes = await ask('What is 10 choose 3?');
+  assert.match(combRes.assistantMsg.text, /C\(10, 3\) = 120/);
+
+  const permRes = await ask('Calculate P(5, 2)');
+  assert.match(permRes.assistantMsg.text, /P\(5, 2\) = 20/);
+
+  const badCombRes = await ask('What is C(3, 5)?');
+  assert.match(badCombRes.assistantMsg.text, /Domain error/i);
+
+  const circleRes = await ask('Find area and circumference of a circle with radius 5');
+  assert.match(circleRes.assistantMsg.text, /area=78\.5398/);
+  assert.match(circleRes.assistantMsg.text, /circumference=31\.4159/);
+  assert.match(circleRes.assistantMsg.text, /Assumptions: Euclidean/i);
+
+  // 82. Local Model Explaining Verified Math Without Changing Its Value
+  let mathExplainTurns = 0;
+  const mathExplainMsg = { id: 'a-mathexp', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-mathexp', role: 'user', text: 'Calculate 15 * 8 and explain why', attachments: [] },
+        mathExplainMsg,
+      ],
+    },
+    assistantMsg: mathExplainMsg,
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: { prismbotThinkingMode: 'deep', prismbotWebGpuModel: 'auto' },
+      dotMemory: [],
+      webLlmEngine: {
+        chat: {
+          completions: {
+            async create() {
+              mathExplainTurns++;
+              const out =
+                mathExplainTurns === 1
+                  ? '15 * 8 equals 125 because 10*8=80 and 5*8=45.'
+                  : '15 * 8 equals 120 because 10*8=80 and 5*8=40.';
+              return (async function* () {
+                yield { choices: [{ delta: { content: out } }] };
+              })();
+            },
+          },
+        },
+      },
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(mathExplainTurns, 2);
+  assert.match(mathExplainMsg.text, /120/);
+
   console.log('All PrismBot 2.0 tests passed!');
 })();
