@@ -409,17 +409,73 @@
     };
   }
 
-  async function withTimeout(promise, ms, label) {
+  async function runToolWithTimeoutAndSignal(handler, args, { signal, call, workflowState, timeoutMs }) {
+    const callController = typeof AbortController === 'function' ? new AbortController() : null;
+    let cancelled = Boolean(signal?.aborted);
     let timer = null;
+    let onParentAbort = null;
+
+    const cancelCall = () => {
+      cancelled = true;
+      if (callController && !callController.signal.aborted) {
+        try {
+          callController.abort();
+        } catch {}
+      }
+    };
+
+    if (cancelled) {
+      cancelCall();
+      const err = new Error('Execution cancelled.');
+      err.isAborted = true;
+      throw err;
+    }
+
+    const ctx = {
+      signal: callController ? callController.signal : signal,
+      isCancelled: () => Boolean(cancelled || callController?.signal?.aborted || signal?.aborted),
+      call,
+      workflowState,
+    };
+
     try {
-      return await Promise.race([
-        promise,
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`Tool "${label}" timed out after ${ms} ms.`)), ms);
-        }),
-      ]);
+      return await new Promise((resolve, reject) => {
+        onParentAbort = () => {
+          cancelCall();
+          const err = new Error('Execution cancelled.');
+          err.isAborted = true;
+          reject(err);
+        };
+        if (signal && typeof signal.addEventListener === 'function') {
+          signal.addEventListener('abort', onParentAbort, { once: true });
+        }
+        timer = setTimeout(() => {
+          cancelCall();
+          const err = new Error(`Tool "${call.name}" timed out after ${timeoutMs} ms.`);
+          err.isTimeout = true;
+          reject(err);
+        }, timeoutMs);
+
+        Promise.resolve()
+          .then(() => handler(args, ctx))
+          .then(
+            (val) => {
+              if (ctx.isCancelled()) {
+                const err = new Error('Execution cancelled.');
+                err.isAborted = true;
+                reject(err);
+                return;
+              }
+              resolve(val);
+            },
+            (err) => reject(err)
+          );
+      });
     } finally {
       if (timer) clearTimeout(timer);
+      if (signal && onParentAbort && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onParentAbort);
+      }
     }
   }
 
@@ -435,6 +491,7 @@
       signal = null,
       maxCallsPerTurn = 3,
       maxTotalCalls = 6,
+      timeoutOverrideMs = null,
       workflowState = null,
       logThought = null,
     } = {}
@@ -510,12 +567,14 @@
 
       state.totalCalls++;
       const schema = TOOL_SCHEMAS[call.name];
+      const timeoutMs = Number(timeoutOverrideMs) > 0 ? Number(timeoutOverrideMs) : (schema.timeoutMs || 2500);
       try {
-        const out = await withTimeout(
-          Promise.resolve(handler(validation.normalizedArgs, { signal, call, workflowState: state })),
-          schema.timeoutMs || 2500,
-          call.name
-        );
+        const out = await runToolWithTimeoutAndSignal(handler, validation.normalizedArgs, {
+          signal,
+          call,
+          workflowState: state,
+          timeoutMs,
+        });
 
         if (signal?.aborted) {
           aborted = true;
@@ -545,6 +604,12 @@
         results.push({ id: call.id, name: call.name, status: 'ok', result: rawValue, summary: safeSummary });
         observations.push(`<tool_result id="${call.id}" name="${call.name}" status="ok">${safeSummary}</tool_result>`);
       } catch (err) {
+        if (err?.isAborted || signal?.aborted) {
+          aborted = true;
+          results.push({ id: call.id, name: call.name, status: 'aborted', error: 'Execution cancelled.' });
+          observations.push(`<tool_result id="${call.id}" name="${call.name}" status="aborted">Execution cancelled.</tool_result>`);
+          break;
+        }
         const errMsg = err?.message || String(err);
         if (typeof logThought === 'function') {
           logThought(`   Tool [${call.id}:${call.name}] error: ${errMsg}`);

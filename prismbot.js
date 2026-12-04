@@ -3688,12 +3688,19 @@
           const csvSource = args.data || latestCsvText;
           return toolsApi.analyzeCsvData(csvSource, args);
         },
-        save_memory: ({ fact }) => {
+        save_memory: ({ fact }, ctx) => {
+          if (ctx?.signal?.aborted || ctx?.isCancelled?.()) {
+            return { ok: false, error: 'Cancelled' };
+          }
           saveLearnedFact(fact);
           return { ok: true, result: fact, summary: `Saved "${fact}".` };
         },
-        web_search: async ({ query }) => {
-          const navData = await runWebNavigation(`search for ${query}`, signal);
+        web_search: async ({ query }, ctx) => {
+          const activeSignal = ctx?.signal || signal;
+          const navData = await runWebNavigation(`search for ${query}`, activeSignal);
+          if (ctx?.signal?.aborted || ctx?.isCancelled?.()) {
+            return { ok: false, error: 'Cancelled' };
+          }
           if (navData?.sources?.length > 0) {
             assistantMsg.sources = mergeSources(assistantMsg.sources, navData.sources);
           }
@@ -3708,8 +3715,12 @@
             ? { ok: true, result: parts.join('\n\n'), summary: parts.join('\n\n') }
             : { ok: false, error: `No search results for "${query}".` };
         },
-        open_url: async ({ url }) => {
-          const navData = await runWebNavigation(`open ${url}`, signal);
+        open_url: async ({ url }, ctx) => {
+          const activeSignal = ctx?.signal || signal;
+          const navData = await runWebNavigation(`open ${url}`, activeSignal);
+          if (ctx?.signal?.aborted || ctx?.isCancelled?.()) {
+            return { ok: false, error: 'Cancelled' };
+          }
           if (navData?.sources?.length > 0) {
             assistantMsg.sources = mergeSources(assistantMsg.sources, navData.sources);
           }
@@ -3732,6 +3743,7 @@
         workflowState,
         logThought,
       });
+      if (wf.aborted || signal?.aborted) return null;
       return wf.observationText || null;
     }
 
