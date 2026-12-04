@@ -4309,7 +4309,6 @@
 
     const pointer = { active: false, x: 60, y: 60 };
     const droplets = [];
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     function buildSmoothClosedPath(pts, tension = 0.55) {
       const n = pts.length;
@@ -4378,7 +4377,7 @@
       }
 
       // Spawn prism droplets
-      if (particlesGroup && !reducedMotion) {
+      if (particlesGroup) {
         for (let i = 0; i < 7; i++) {
           const angle = (Math.PI * 2 * i) / 7 + Math.random() * 0.5;
           const speed = 1.4 + Math.random() * 1.8;
@@ -4397,12 +4396,6 @@
         }
       }
     });
-
-    if (reducedMotion) {
-      outerPath.setAttribute('d', buildSmoothClosedPath(nodes, 0.55));
-      innerPath.setAttribute('d', buildSmoothClosedPath(innerNodes, 0.6));
-      return;
-    }
 
     let t = 0;
     let frame;
@@ -4522,7 +4515,7 @@
     if (state.pet.strollInterval) clearInterval(state.pet.strollInterval);
     state.pet.strollInterval = setInterval(() => {
       if (
-        !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches &&
+        !document.hidden &&
         !state.isStreaming &&
         getActivePet() && els.petModal.classList.contains('hidden') &&
         state.pet.currentAnim === 'idle' &&
@@ -4575,7 +4568,7 @@
     state.pet.currentAnim = valid;
     const gifs = window.PrismPet.generatePetGifs(pet);
     if (els.petStageGif) {
-      els.petStageGif.src = gifs[matchMedia('(prefers-reduced-motion: reduce)').matches ? 'still' : valid];
+      els.petStageGif.src = gifs[valid];
     }
     if (els.petStageState) {
       els.petStageState.textContent = valid;
@@ -5545,7 +5538,7 @@
     const anim = state.pet.studioAnim || 'idle';
     const gifUrl = gifs[anim] || gifs.idle;
     els.petPreviewGif.alt = `${spec.name}, ${spec.species}, ${anim} preview`;
-    els.petPreviewGif.src = matchMedia('(prefers-reduced-motion: reduce)').matches ? gifs.still : gifUrl;
+    els.petPreviewGif.src = gifUrl;
     if (els.petDownloadGifBtn) {
       els.petDownloadGifBtn.href = gifUrl;
       els.petDownloadGifBtn.download = `${spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${anim}.gif`;
