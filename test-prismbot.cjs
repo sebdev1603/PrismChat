@@ -19,6 +19,7 @@ global.fetch = async () => ({
   json: async () => ({ fallback: true }),
 });
 
+require('./prismbot-memory.js');
 require('./prismbot-router.js');
 require('./prismbot-reasoning.js');
 require('./prismbot-tools.js');
@@ -906,6 +907,111 @@ async function ask(text, history = [], opts = {}) {
   });
   assert.equal(structTurns, 2);
   assert.equal(msgsStruct[1].text, '100 km is **62.1371 miles**.');
+
+  // 37. Semantic Memory Embeddings & Paraphrased Retrieval
+  const PBM = require('./prismbot-memory.js');
+  PBM.clearMemories();
+  PBM.addMemory('I build web apps with TypeScript', { priority: 4 });
+  const semHits = PBM.retrieveRelevant('what programming language do I code in?', { topK: 3 });
+  assert.equal(semHits.length, 1);
+  assert.match(semHits[0].text, /TypeScript/);
+  const unrelatedHits = PBM.retrieveRelevant('weather forecast in Antarctica');
+  assert.equal(unrelatedHits.length, 0);
+
+  // 38. Duplicate Detection & Conflict Superseding
+  const beforeDupCount = PBM.listMemories().length;
+  const dupRes = PBM.addMemory('I build web apps with TypeScript');
+  assert.equal(dupRes.deduplicated, true);
+  assert.equal(PBM.listMemories().length, beforeDupCount);
+
+  PBM.addMemory('My name is Alice');
+  PBM.addMemory('My name is Bob');
+  const nameMemories = PBM.listMemories().filter((m) => /my name is/i.test(m.text));
+  assert.equal(nameMemories.length, 1);
+  assert.equal(nameMemories[0].text, 'My name is Bob');
+
+  // 39. Memory Prioritisation & Context Budget (maxChars, topK, pinned)
+  PBM.clearMemories();
+  PBM.addMemory('I prefer concise TypeScript examples with unit tests', { priority: 1, pinned: false });
+  PBM.addMemory('I prefer TypeScript with strict compiler settings always', { priority: 5, pinned: true });
+  const priHits = PBM.retrieveRelevant('TypeScript coding preferences', { topK: 2, maxChars: 65 });
+  assert.equal(priHits.length, 1);
+  assert.equal(priHits[0].pinned, true);
+
+  // 40. User Inspect, Edit & Delete CRUD
+  const listed = PBM.listMemories();
+  assert.equal(listed.length, 2);
+  const edited = PBM.updateMemory(listed[0].id, { text: 'I prefer Rust for systems code', priority: 5 });
+  assert.equal(edited.text, 'I prefer Rust for systems code');
+  const rustHits = PBM.retrieveRelevant('what programming language do I use?');
+  assert.ok(rustHits.some((h) => h.text.includes('Rust')));
+  assert.equal(PBM.deleteMemory(listed[0].id), true);
+  assert.equal(PBM.listMemories().length, 1);
+
+  // 41. IndexedDB Persistence & Legacy localStorage Migration
+  PBM.clearMemories();
+  global.localStorage.setItem('prismbot_learned_facts', JSON.stringify(['Legacy fact: I use dark mode']));
+  const idbStore = new Map();
+  const mockIdbFactory = {
+    open() {
+      const req = {};
+      const db = {
+        objectStoreNames: { contains: () => true },
+        createObjectStore() {},
+        transaction() {
+          return {
+            objectStore() {
+              return {
+                getAll() {
+                  const r = {};
+                  setTimeout(() => {
+                    r.result = Array.from(idbStore.values());
+                    if (r.onsuccess) r.onsuccess();
+                  }, 0);
+                  return r;
+                },
+                put(val) {
+                  const r = {};
+                  setTimeout(() => {
+                    idbStore.set(val.id, val);
+                    if (r.onsuccess) r.onsuccess();
+                  }, 0);
+                  return r;
+                },
+                delete(id) {
+                  const r = {};
+                  setTimeout(() => {
+                    idbStore.delete(id);
+                    if (r.onsuccess) r.onsuccess();
+                  }, 0);
+                  return r;
+                },
+                clear() {
+                  const r = {};
+                  setTimeout(() => {
+                    idbStore.clear();
+                    if (r.onsuccess) r.onsuccess();
+                  }, 0);
+                  return r;
+                },
+              };
+            },
+          };
+        },
+      };
+      setTimeout(() => {
+        req.result = db;
+        if (req.onsuccess) req.onsuccess();
+      }, 0);
+      return req;
+    },
+  };
+  const initInfo = await PBM.init({ idbFactory: mockIdbFactory });
+  assert.equal(initInfo.usingIndexedDb, true);
+  assert.equal(initInfo.localOnly, true);
+  assert.equal(initInfo.count, 1);
+  assert.equal(idbStore.size, 1);
+  PBM.clearMemories();
 
   console.log('All PrismBot 2.0 tests passed!');
 })();
