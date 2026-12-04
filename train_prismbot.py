@@ -118,26 +118,48 @@ def extract_q_thought_a(row):
     }
 
 
-def run_distill_pack(dataset_key, max_samples, output_path):
+def run_distill_pack(dataset_key, max_samples, output_path, merge=False):
     try:
         from datasets import load_dataset
     except ImportError:
         print("Missing 'datasets' package. Install with: pip install -r requirements-train.txt", file=sys.stderr)
         sys.exit(1)
 
-    spec = DATASET_CATALOG[dataset_key]
-    print(f"Streaming {spec['repo']} ({spec['split']})...")
-    ds = load_dataset(spec["repo"], spec["config"], split=spec["split"], streaming=True)
-
+    keys = list(DATASET_CATALOG.keys()) if dataset_key == "all" else [dataset_key]
+    per_ds = max(10, max_samples // len(keys))
     pack = []
-    for row in ds:
-        item = extract_q_thought_a(row)
-        if not item:
-            continue
-        item["tags"] = [dataset_key]
-        pack.append(item)
-        if len(pack) >= max_samples:
-            break
+    seen_q = set()
+
+    if merge:
+        try:
+            with open(output_path, "r", encoding="utf-8") as existing_f:
+                existing = json.load(existing_f)
+                if isinstance(existing, list):
+                    for item in existing:
+                        if isinstance(item, dict) and item.get("q"):
+                            pack.append(item)
+                            seen_q.add(item["q"].strip().lower())
+        except Exception:
+            pass
+
+    for k in keys:
+        spec = DATASET_CATALOG[k]
+        print(f"Streaming {spec['repo']} ({spec['split']})...")
+        ds = load_dataset(spec["repo"], spec["config"], split=spec["split"], streaming=True)
+        added = 0
+        for row in ds:
+            item = extract_q_thought_a(row)
+            if not item:
+                continue
+            q_norm = item["q"].strip().lower()
+            if q_norm in seen_q:
+                continue
+            seen_q.add(q_norm)
+            item["tags"] = [k]
+            pack.append(item)
+            added += 1
+            if added >= per_ds:
+                break
 
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(pack, f, ensure_ascii=False, indent=2)
@@ -231,7 +253,8 @@ def run_train(dataset_key, base_model, output_dir, epochs, max_samples, lr):
 def main():
     parser = argparse.ArgumentParser(description="PrismBot Reasoning Dataset & Fine-Tuning Tool")
     parser.add_argument("--mode", choices=["list", "distill-pack", "train"], default="list")
-    parser.add_argument("--dataset", choices=list(DATASET_CATALOG.keys()), default="bespoke-stratos")
+    parser.add_argument("--dataset", choices=list(DATASET_CATALOG.keys()) + ["all"], default="bespoke-stratos")
+    parser.add_argument("--merge", action="store_true", help="Merge new exemplars into existing output pack")
     parser.add_argument("--base-model", default="deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B")
     parser.add_argument("--output", default="prismbot-dataset-pack.json")
     parser.add_argument("--output-dir", default="./prismbot-lora")
@@ -243,8 +266,11 @@ def main():
     if args.mode == "list":
         print_catalog()
     elif args.mode == "distill-pack":
-        run_distill_pack(args.dataset, args.max_samples, args.output)
+        run_distill_pack(args.dataset, args.max_samples, args.output, merge=args.merge)
     elif args.mode == "train":
+        if args.dataset == "all":
+            print("Please pick a single --dataset key for --mode train.", file=sys.stderr)
+            sys.exit(1)
         run_train(args.dataset, args.base_model, args.output_dir, args.epochs, args.max_samples, args.lr)
 
 

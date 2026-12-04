@@ -2702,21 +2702,48 @@
     return { isNav: explicitSearch || softSearch, explicitNav: explicitSearch, url: '', followTop: true, query: raw };
   }
 
-  async function runWebNavigation(userText, signal) {
-    const nav = detectNavigationIntent(userText);
-    const cleanedQuery = (nav.query || userText)
+  function buildContextualSearchQuery(userText, history = []) {
+    const raw = String(userText || '').trim();
+    const cleaned = raw
       .replace(/https?:\/\/[^\s]+/gi, ' ')
+      .replace(/^(?:can\s+you\s+(?:please\s+)?|could\s+you\s+(?:please\s+)?|please\s+|i\s+want\s+to\s+know\s+|tell\s+me\s+(?:about\s+)?|explain\s+(?:to\s+me\s+)?)/i, '')
       .replace(/\b(search\s+(?:the\s+)?(?:web|internet|online)\s+(?:for|about)?|look\s+up|google|navigate\s+to|go\s+to|open\s+link\s*\d*)\b/gi, ' ')
       .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 180);
+      .trim();
+
+    const hasPronoun = /\b(it|its|they|them|their|this|that|he|she|his|her|there|one)\b/i.test(cleaned);
+    const curTokens = tokenizeRaw(cleaned);
+
+    if ((hasPronoun || curTokens.length <= 2) && Array.isArray(history) && history.length > 0) {
+      const prevUsers = history
+        .filter((m) => m && m.role === 'user' && m.text && m.text.trim() !== raw)
+        .slice(-2);
+      const contextKeywords = [];
+      for (const pm of prevUsers) {
+        for (const tok of tokenizeRaw(pm.text)) {
+          if (!curTokens.includes(tok) && !contextKeywords.includes(tok)) {
+            contextKeywords.push(tok);
+          }
+          if (contextKeywords.length >= 4) break;
+        }
+      }
+      if (contextKeywords.length > 0) {
+        return `${contextKeywords.join(' ')} ${cleaned}`.trim().slice(0, 180);
+      }
+    }
+    return cleaned.slice(0, 180);
+  }
+
+  async function runWebNavigation(userText, signal, history = []) {
+    const nav = detectNavigationIntent(userText);
+    const contextualQuery = nav.url ? (nav.query || userText) : buildContextualSearchQuery(nav.query || userText, history);
 
     try {
       const resp = await fetch('/api/prismbot/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          query: cleanedQuery || nav.url,
+          query: contextualQuery || nav.url,
           url: nav.url,
           maxResults: 5,
           followTop: nav.followTop,
@@ -2741,17 +2768,19 @@
           sources.push({ title: r.title || r.url, uri: r.url });
         }
       });
-      return { ...data, sources };
+      return { ...data, sources, contextualQuery };
     } catch {
       return null;
     }
   }
 
   function formatWebNavigationAnswer(userText, webData, prefs) {
-    const qTokens = tokenizeKeywords(userText);
+    const queryForRank = webData?.contextualQuery || userText;
+    const qTokens = tokenizeKeywords(queryForRank);
     const out = [];
 
-    if (webData.wikiSummary) {
+    const wikiRelevant = webData.wikiSummary && scoreOverlap(qTokens, `${webData.pageTitle || ''} ${webData.wikiSummary}`) >= 0.15;
+    if (wikiRelevant) {
       const sentences = webData.wikiSummary.split(/(?<=[.!?])\s+/).filter(Boolean);
       out.push(`### 🌐 ${webData.pageTitle || 'Summary'}\n\n${sentences.slice(0, prefs.concise ? 2 : 4).join(' ')}`);
     } else if (webData.pageExcerpt) {
@@ -2769,17 +2798,25 @@
         .slice(0, prefs.concise ? 3 : 5)
         .map((x) => x.s);
       out.push(ranked.length ? ranked.join(' ') : webData.pageExcerpt.slice(0, 800));
-    } else if (Array.isArray(webData.results) && webData.results.length > 0) {
-      const snippets = webData.results.map((r) => r.snippet).filter(Boolean).slice(0, 3);
+    }
+
+    const sortedResults = Array.isArray(webData.results)
+      ? [...webData.results]
+          .map((r) => ({ ...r, _sc: scoreOverlap(qTokens, `${r.title || ''} ${r.snippet || ''}`) }))
+          .sort((a, b) => b._sc - a._sc)
+      : [];
+
+    if (!wikiRelevant && !webData.pageExcerpt && sortedResults.length > 0) {
+      const snippets = sortedResults.map((r) => r.snippet).filter(Boolean).slice(0, 3);
       if (snippets.length > 0) {
         out.push(`**Summary from live sources:** ${snippets.join(' ')}`);
       }
     }
 
-    if (Array.isArray(webData.results) && webData.results.length > 0) {
+    if (sortedResults.length > 0) {
       out.push('**Search Results:**');
       out.push(
-        webData.results
+        sortedResults
           .slice(0, prefs.concise ? 3 : 5)
           .map((r) => `- **[${r.title}](${r.url})**${r.snippet ? ` — ${r.snippet}` : ''}`)
           .join('\n')
@@ -3747,16 +3784,10 @@
       );
     }
 
-    // 6. General analytical response for any open-ended prompt (never a dead-end error)
-    const keywords = tokenizeRaw(raw).slice(0, 5);
-    const topicLabel = keywords.length ? keywords.join(', ') : raw.slice(0, 60);
+    // 6. Concise, honest fallback for open-world queries not covered offline
     return (
-      `### Thinking Through: *${raw.slice(0, 90)}${raw.length > 90 ? '…' : ''}*\n\n` +
-      `Looking at **${topicLabel}**, here is a structured way to approach it:\n\n` +
-      `- **Core angle:** Identify the single biggest factor or bottleneck driving the outcome.\n` +
-      `- **Trade-offs to weigh:** Balance quality/accuracy against speed, cost, and simplicity.\n` +
-      `- **Next concrete step:** Narrow down what you need most—a **comparison**, a **step-by-step plan**, **code/data analysis**, or **live web facts**` +
-      `${internetEnabled ? '.' : ' (check **🌐 Internet** for live web search or enable **Desktop WebGPU** in Settings for full neural reasoning).'}`
+      `I don't have enough verified offline data on **"${raw.slice(0, 80)}${raw.length > 80 ? '…' : ''}"** to give you a confident answer.\n\n` +
+      `${internetEnabled ? 'Try rephrasing with more specific keywords, or enable' : 'Check **🌐 Internet** for live context-aware web search, or enable'} **Desktop WebGPU (\`DeepSeek-R1-Distill-Qwen\`)** in Settings for full neural reasoning.`
     );
   }
 
@@ -3869,8 +3900,8 @@
     let webData = null;
     let navBlockedNotice = '';
     if (internetEnabled) {
-      logThought(navIntent.url ? `3. Navigating to ${navIntent.url}...` : '3. Searching the live web & reading top page...');
-      webData = await runWebNavigation(userText, signal);
+      logThought(navIntent.url ? `3. Navigating to ${navIntent.url}...` : '3. Searching the live web with conversation context...');
+      webData = await runWebNavigation(userText, signal, history);
       if (webData?.sources?.length > 0) {
         assistantMsg.sources = webData.sources;
         logThought(`   Loaded ${webData.sources.length} web source(s)${webData.pageLinks?.length ? ` and ${webData.pageLinks.length} navigable link(s)` : ''}.`);
@@ -3956,7 +3987,7 @@
       sections.push(domainAnswer);
     }
 
-    if (sections.length === 0 && datasetExemplars.length > 0 && datasetExemplars[0].score >= 0.55) {
+    if (sections.length === 0 && datasetExemplars.length > 0 && datasetExemplars[0].score >= 0.42) {
       const topEx = datasetExemplars[0];
       if (topEx.thought) {
         logThought(`• Dataset Reasoning Trace:\n${topEx.thought.slice(0, 800)}`);
@@ -4498,6 +4529,7 @@
     runChatStream,
     runLocalTools,
     runWebNavigation,
+    buildContextualSearchQuery,
     evaluateMathExpression,
     isDesktopWebGpuEligible,
     getLearnedFacts: loadLearnedFacts,

@@ -407,8 +407,18 @@ def run_prismbot_search(query="", target_url="", max_results=5, follow_top=False
                     results.append({"title": f"{title} — Wikipedia", "url": w_link, "snippet": snip, "source": "wikipedia"})
                     if len(results) >= max_results:
                         break
-                first_title = (wdata.get("query", {}).get("search", [{}])[0].get("title") or "").strip()
-                if first_title:
+                q_tokens = {
+                    t for t in re.findall(r"[a-z0-9]{3,}", clean_q.lower())
+                    if t not in {"the", "and", "for", "what", "who", "how", "why", "when", "where", "with", "about", "from", "this", "that"}
+                }
+                first_item = (wdata.get("query", {}).get("search", []) or [{}])[0]
+                first_title = (first_item.get("title") or "").strip()
+                first_snip = _strip_html_text(first_item.get("snippet") or "").lower()
+                wiki_relevant = (
+                    bool(first_title)
+                    and (not q_tokens or any(t in first_title.lower() or t in first_snip for t in q_tokens))
+                )
+                if wiki_relevant:
                     try:
                         sum_url = "https://en.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(first_title.replace(" ", "_"))
                         s_req = urllib.request.Request(sum_url, headers={"User-Agent": "PrismBot/1.0"})
@@ -421,7 +431,17 @@ def run_prismbot_search(query="", target_url="", max_results=5, follow_top=False
                 pass
 
     if follow_top and not page_info["pageExcerpt"] and results:
-        page_info = _fetch_page_details(results[0]["url"])
+        q_tokens_all = {
+            t for t in re.findall(r"[a-z0-9]{3,}", clean_q.lower())
+            if t not in {"the", "and", "for", "what", "who", "how", "why", "when", "where", "with", "about", "from", "this", "that"}
+        }
+        best_result = results[0]
+        if q_tokens_all:
+            best_result = max(
+                results,
+                key=lambda r: sum(1 for t in q_tokens_all if t in (r.get("title", "") + " " + r.get("snippet", "")).lower()),
+            )
+        page_info = _fetch_page_details(best_result["url"])
 
     return {
         "ok": True,
