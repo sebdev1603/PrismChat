@@ -3,14 +3,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 const { execSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PRISMBOT_PATH = path.join(ROOT_DIR, 'prismbot.js');
-const DEFAULT_BASELINE_JSON = path.join(__dirname, 'baseline-results.json');
-const DEFAULT_BASELINE_MD = path.join(__dirname, 'baseline-report.md');
+const DEFAULT_BASELINE_JSON = path.join(__dirname, 'offline-baseline.json');
+const DEFAULT_BASELINE_MD = path.join(__dirname, 'offline-baseline.md');
 
 // -------------------- Isolated Runtime Environment --------------------
 global.window = {};
@@ -41,26 +40,9 @@ const PB = global.window.PrismBot;
 
 function resetTaskState() {
   global.localStorage._data = {};
+  global.window.PrismBotRAG.clearIndex();
   if (typeof PB.clearLearnedFacts === 'function') PB.clearLearnedFacts();
   if (typeof PB.loadDatasetPack === 'function') PB.loadDatasetPack([]);
-}
-
-function extractJsCode(text) {
-  const m = String(text || '').match(/```(?:javascript|js|typescript|ts)?\s*\n([\s\S]*?)```/i);
-  return m ? m[1].trim() : '';
-}
-
-function runJsInSandbox(code, testExpr) {
-  if (!code) return { ok: false, error: 'No code block found' };
-  const cleaned = code.replace(/^\s*export\s+/gm, '');
-  try {
-    const context = vm.createContext({});
-    const script = new vm.Script(`${cleaned}\n;(${testExpr});`);
-    const result = script.runInContext(context, { timeout: 200 });
-    return { ok: Boolean(result), result };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
 }
 
 function isHollowFiller(text) {
@@ -99,23 +81,9 @@ async function runSingleTurn(text, history = [], opts = {}) {
     markThinkingDone() {},
   };
 
-  const origSetTimeout = global.setTimeout;
-  if (!opts.unshimmedStreaming) {
-    global.setTimeout = (fn) => {
-      fn();
-      return 0;
-    };
-  }
-  try {
-    await PB.runChatStream({ chat, assistantMsg, signal: { aborted: false }, runtime });
-  } finally {
-    global.setTimeout = origSetTimeout;
-  }
-
+  await PB.runChatStream({ chat, assistantMsg, signal: new AbortController().signal, runtime });
   const latencyMs = performance.now() - t0;
-  if (ttftMs === null) ttftMs = latencyMs;
-  const estTokens = Math.max(1, (assistantMsg.text || '').length / 4);
-  const tokensPerSec = estTokens / Math.max(0.0001, latencyMs / 1000);
+  const charsPerSec = assistantMsg.text.length * 1000 / Math.max(0.001, latencyMs);
 
   return {
     text: assistantMsg.text || '',
@@ -124,8 +92,7 @@ async function runSingleTurn(text, history = [], opts = {}) {
     chat,
     latencyMs,
     ttftMs,
-    estTokens,
-    tokensPerSec,
+    charsPerSec,
   };
 }
 
@@ -223,38 +190,26 @@ const BENCHMARK_TASKS = [
   {
     id: 'code-01',
     category: 'Coding',
-    prompt: 'Write a JavaScript function named sumEven(nums) that returns the sum of even numbers in an array.',
-    evaluate: (res) => {
-      const code = extractJsCode(res.text);
-      return runJsInSandbox(code, 'typeof sumEven === "function" && sumEven([1, 2, 3, 4, 6]) === 12').ok;
-    },
+    prompt: 'What does JavaScript print for console.log([9, 20, 3].sort().join("|"))?',
+    evaluate: (res) => /20\|3\|9/.test(res.text),
   },
   {
     id: 'code-02',
     category: 'Coding',
-    prompt: 'Write a JavaScript function named isPalindrome(s) to check if a string is a palindrome.',
-    evaluate: (res) => {
-      const code = extractJsCode(res.text);
-      return runJsInSandbox(code, 'typeof isPalindrome === "function" && isPalindrome("racecar") === true && isPalindrome("hello") === false').ok;
-    },
+    prompt: 'In Python, what value does len(set([7, 2, 7, 4, 2])) return? Give just the integer.',
+    evaluate: (res) => res.text.trim() === '3',
   },
   {
     id: 'code-03',
     category: 'Coding',
-    prompt: 'Write a JavaScript function named binarySearch(nums, target) for binary search.',
-    evaluate: (res) => {
-      const code = extractJsCode(res.text);
-      return runJsInSandbox(code, 'typeof binarySearch === "function" && binarySearch([1, 3, 5, 7, 9], 7) === 3 && binarySearch([1, 3, 5], 4) === -1').ok;
-    },
+    prompt: 'In SQL, count rows with a missing shipped_at in table parcels.',
+    evaluate: (res) => /SELECT\s+COUNT\s*\(\s*\*\s*\)\s+FROM\s+parcels\s+WHERE\s+shipped_at\s+IS\s+NULL\b/i.test(res.text),
   },
   {
     id: 'code-04',
     category: 'Coding',
-    prompt: 'Write a JavaScript function named isAnagram(a, b) to check if two strings are anagrams.',
-    evaluate: (res) => {
-      const code = extractJsCode(res.text);
-      return runJsInSandbox(code, 'typeof isAnagram === "function" && isAnagram("listen", "silent") === true && isAnagram("cat", "dog") === false').ok;
-    },
+    prompt: 'Give only the CSS selector for a button that has keyboard-visible focus.',
+    evaluate: (res) => res.text.trim().replace(/^\x60|\x60$/g, '') === 'button:focus-visible',
   },
   {
     id: 'code-05',
@@ -510,27 +465,29 @@ const BENCHMARK_TASKS = [
 
 function formatMarkdownReport(summary) {
   const lines = [
-    '# PrismBot Benchmark Baseline Report',
+    '# PrismBot local tools benchmark',
+    '',
+    summary.environment + '. Speed measures visible characters per second over the entire turn. Neural generation and GPU memory are unmeasured.',
     '',
     `- **Timestamp:** ${summary.timestamp}`,
     `- **Git Commit:** \`${summary.gitCommit}\``,
     `- **Node Version:** \`${summary.nodeVersion}\``,
     `- **Overall Accuracy:** **${summary.overall.accuracyPct}%** (${summary.overall.passed}/${summary.overall.total})`,
-    `- **Avg Compute Latency:** ${summary.overall.avgLatencyMs} ms | **Avg TTFT:** ${summary.overall.avgTtftMs} ms`,
-    `- **Unshimmed Streaming Sample (wall-clock):** ${summary.streamingSample.latencyMs} ms for ~${summary.streamingSample.chars} chars (${summary.streamingSample.tokensPerSec} tok/s)`,
-    `- **Avg Compute Speed:** ${summary.overall.avgTokensPerSec} tok/s`,
+    `- **Avg Response Latency:** ${summary.overall.avgLatencyMs} ms | **Avg First Visible Text:** ${summary.overall.avgTtftMs} ms`,
+    `- **Unshimmed Streaming Sample (wall-clock):** ${summary.streamingSample.latencyMs} ms for ~${summary.streamingSample.chars} chars (${summary.streamingSample.charsPerSec} chars/s)`,
+    `- **Avg Response Speed:** ${summary.overall.avgCharsPerSec} chars/s`,
     `- **Memory Usage:** Start Heap ${summary.memory.startHeapMB} MB → Peak Heap ${summary.memory.peakHeapMB} MB (Peak RSS ${summary.memory.peakRssMB} MB)`,
     `- **Hollow Filler Count:** ${summary.overall.hollowFillerCount}`,
     '',
     '## Category Breakdown',
     '',
-    '| Category | Passed | Accuracy | Avg Latency (ms) | Avg TTFT (ms) | Avg Speed (tok/s) | Filler Count |',
+    '| Category | Passed | Accuracy | Avg Latency (ms) | Avg First Visible Text (ms) | Avg Speed (chars/s) | Filler Count |',
     '| :--- | :---: | :---: | :---: | :---: | :---: | :---: |',
   ];
 
   for (const c of summary.categories) {
     lines.push(
-      `| ${c.category} | ${c.passed}/${c.total} | ${c.accuracyPct}% | ${c.avgLatencyMs} | ${c.avgTtftMs} | ${c.avgTokensPerSec} | ${c.hollowFillerCount} |`
+      `| ${c.category} | ${c.passed}/${c.total} | ${c.accuracyPct}% | ${c.avgLatencyMs} | ${c.avgTtftMs} | ${c.avgCharsPerSec} | ${c.hollowFillerCount} |`
     );
   }
 
@@ -564,7 +521,7 @@ function formatMarkdownReport(summary) {
 
   // Measure 1 real unshimmed streaming task to capture wall-clock streaming delay
   resetTaskState();
-  const streamSample = await runSingleTurn('Explain OAuth 2.0', [], { unshimmedStreaming: true });
+  const streamSample = await runSingleTurn('Explain OAuth 2.0');
 
   const taskResults = [];
   for (const task of BENCHMARK_TASKS) {
@@ -580,6 +537,7 @@ function formatMarkdownReport(summary) {
       passed = Boolean(task.evaluate(res));
     }
 
+    if (/^No (?:local|browser).*language model/i.test(res.text.trim())) passed = false;
     const memNow = process.memoryUsage();
     if (memNow.heapUsed > peakHeap) peakHeap = memNow.heapUsed;
     if (memNow.rss > peakRss) peakRss = memNow.rss;
@@ -592,7 +550,7 @@ function formatMarkdownReport(summary) {
       brain: res.brain,
       latencyMs: Math.round(res.latencyMs * 100) / 100,
       ttftMs: Math.round(res.ttftMs * 100) / 100,
-      tokensPerSec: Math.round(res.tokensPerSec * 10) / 10,
+      charsPerSec: Math.round(res.charsPerSec * 10) / 10,
       hollowFiller: isHollowFiller(res.text),
       preview: (res.text || '').replace(/\s+/g, ' ').slice(0, 120),
     });
@@ -605,7 +563,7 @@ function formatMarkdownReport(summary) {
     const passed = items.filter((t) => t.passed).length;
     const avgLatencyMs = Math.round((items.reduce((a, b) => a + b.latencyMs, 0) / items.length) * 100) / 100;
     const avgTtftMs = Math.round((items.reduce((a, b) => a + b.ttftMs, 0) / items.length) * 100) / 100;
-    const avgTokensPerSec = Math.round((items.reduce((a, b) => a + b.tokensPerSec, 0) / items.length) * 10) / 10;
+    const avgCharsPerSec = Math.round((items.reduce((a, b) => a + b.charsPerSec, 0) / items.length) * 10) / 10;
     const hollowFillerCount = items.filter((t) => t.hollowFiller).length;
     return {
       category: cat,
@@ -614,20 +572,23 @@ function formatMarkdownReport(summary) {
       accuracyPct: Math.round((passed / items.length) * 1000) / 10,
       avgLatencyMs,
       avgTtftMs,
-      avgTokensPerSec,
+      avgCharsPerSec,
       hollowFillerCount,
     };
   });
 
   const totalPassed = taskResults.filter((t) => t.passed).length;
   const summary = {
+    suiteVersion: 2,
+    environment: 'Node, local tools only, network stubbed, wall-clock timing',
+    modelTokensPerSecond: null,
     timestamp: new Date().toISOString(),
     gitCommit,
     nodeVersion: process.version,
     streamingSample: {
       latencyMs: Math.round(streamSample.latencyMs * 10) / 10,
       chars: streamSample.text.length,
-      tokensPerSec: Math.round(streamSample.tokensPerSec * 10) / 10,
+      charsPerSec: Math.round(streamSample.charsPerSec * 10) / 10,
     },
     memory: {
       startHeapMB: Math.round((memStart.heapUsed / 1048576) * 100) / 100,
@@ -641,7 +602,7 @@ function formatMarkdownReport(summary) {
       accuracyPct: Math.round((totalPassed / taskResults.length) * 1000) / 10,
       avgLatencyMs: Math.round((taskResults.reduce((a, b) => a + b.latencyMs, 0) / taskResults.length) * 100) / 100,
       avgTtftMs: Math.round((taskResults.reduce((a, b) => a + b.ttftMs, 0) / taskResults.length) * 100) / 100,
-      avgTokensPerSec: Math.round((taskResults.reduce((a, b) => a + b.tokensPerSec, 0) / taskResults.length) * 10) / 10,
+      avgCharsPerSec: Math.round((taskResults.reduce((a, b) => a + b.charsPerSec, 0) / taskResults.length) * 10) / 10,
       hollowFillerCount: taskResults.filter((t) => t.hollowFiller).length,
     },
     categories,
@@ -649,8 +610,8 @@ function formatMarkdownReport(summary) {
   };
 
   console.log('\n=== PrismBot Independent Benchmark Results ===');
-  console.log(`Overall: ${summary.overall.passed}/${summary.overall.total} (${summary.overall.accuracyPct}%) | Avg Compute Latency: ${summary.overall.avgLatencyMs} ms | Peak Heap: ${summary.memory.peakHeapMB} MB`);
-  console.log(`Unshimmed Streaming Sample: ${summary.streamingSample.latencyMs} ms for ${summary.streamingSample.chars} chars (${summary.streamingSample.tokensPerSec} tok/s)\n`);
+  console.log(`Overall: ${summary.overall.passed}/${summary.overall.total} (${summary.overall.accuracyPct}%) | Avg Response Latency: ${summary.overall.avgLatencyMs} ms | Peak Heap: ${summary.memory.peakHeapMB} MB`);
+  console.log(`Unshimmed Streaming Sample: ${summary.streamingSample.latencyMs} ms for ${summary.streamingSample.chars} chars (${summary.streamingSample.charsPerSec} chars/s)\n`);
   console.table(categories);
 
   if (saveBaseline) {
@@ -664,6 +625,7 @@ function formatMarkdownReport(summary) {
     const prev = JSON.parse(fs.readFileSync(comparePath, 'utf8'));
     const accDelta = Math.round((summary.overall.accuracyPct - prev.overall.accuracyPct) * 10) / 10;
     const latDelta = Math.round((summary.overall.avgLatencyMs - prev.overall.avgLatencyMs) * 100) / 100;
+    if (prev.suiteVersion !== summary.suiteVersion) return console.log('Different suite versions. Scores and timings are not directly comparable.');
     console.log(`\nDelta vs ${comparePath}: Accuracy ${accDelta >= 0 ? '+' : ''}${accDelta}%, Avg Latency ${latDelta >= 0 ? '+' : ''}${latDelta} ms`);
   }
 })();
