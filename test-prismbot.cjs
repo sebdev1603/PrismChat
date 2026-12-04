@@ -41,7 +41,13 @@ async function ask(text, history = [], opts = {}) {
     updateStreamingMessageDOM() {},
     markThinkingDone() {},
   };
+  const origSetTimeout = global.setTimeout;
+  global.setTimeout = (fn) => {
+    fn();
+    return 0;
+  };
   await PB.runChatStream({ chat, assistantMsg, signal: { aborted: false }, runtime });
+  global.setTimeout = origSetTimeout;
   return { assistantMsg, chat };
 }
 
@@ -334,6 +340,88 @@ async function ask(text, history = [], opts = {}) {
 
   const rUnrelated = await ask('What is the weather on Mars?');
   assert.ok(!rUnrelated.assistantMsg.text.includes('Euclid'));
+  assert.ok(!rUnrelated.assistantMsg.text.includes("couldn't find an exact built-in match"));
+
+  // 17. Universal Comparison ("compare X and Y", "which is better X or Y")
+  const rCmpAnd = await ask('compare Python and JavaScript');
+  assert.match(rCmpAnd.assistantMsg.text, /Python vs\. JavaScript/i);
+  assert.match(rCmpAnd.assistantMsg.text, /Dynamic/);
+  assert.ok(!rCmpAnd.assistantMsg.text.includes("couldn't find an exact built-in match"));
+
+  const rCmpCats = await ask('compare cats and dogs');
+  assert.match(rCmpCats.assistantMsg.text, /Cats vs\. Dogs/i);
+
+  const rCmpBetter = await ask('which is better, React or Vue?');
+  assert.match(rCmpBetter.assistantMsg.text, /React vs\. Vue/i);
+
+  // 18. General-purpose reasoning, pros/cons, how-to, and natural conversation
+  const rProsCons = await ask('what are the pros and cons of remote work?');
+  assert.match(rProsCons.assistantMsg.text, /Key Advantages/i);
+  assert.match(rProsCons.assistantMsg.text, /Trade-offs/i);
+
+  const rHowTo = await ask('how do I prepare for a technical interview?');
+  assert.match(rHowTo.assistantMsg.text, /Clarify the target/i);
+
+  const rHowAreYou = await ask('how are you?');
+  assert.match(rHowAreYou.assistantMsg.text, /Doing great/i);
+
+  const rThanks = await ask('thanks!');
+  assert.match(rThanks.assistantMsg.text, /welcome/i);
+
+  const rMore = await ask('tell me more', rHowTo.chat.messages);
+  assert.match(rMore.assistantMsg.text, /Diving Deeper/i);
+
+  // 19. Famous AI Stress Tests & Everyday Reasoning Benchmarks
+  const rStrawberry = await ask("How many r's are in strawberry?");
+  assert.match(rStrawberry.assistantMsg.text, /3 "r"s/i);
+
+  const rDecCmp = await ask('Which is bigger: 9.11 or 9.9?');
+  assert.match(rDecCmp.assistantMsg.text, /9\.9 is bigger/i);
+
+  const rBatBall = await ask('A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?');
+  assert.match(rBatBall.assistantMsg.text, /\$0\.05/);
+
+  const rLily = await ask('A patch of lily pads doubles in size every day. If it takes 48 days to cover the entire lake, how long does it take to cover half?');
+  assert.match(rLily.assistantMsg.text, /47 days/);
+
+  const rMachines = await ask('If it takes 5 machines 5 minutes to make 5 widgets, how long would it take 100 machines to make 100 widgets?');
+  assert.match(rMachines.assistantMsg.text, /5 minutes/);
+
+  const rRace = await ask('If you overtake the person in 2nd place in a race, what place are you in?');
+  assert.match(rRace.assistantMsg.text, /2nd place/);
+
+  const rFeathers = await ask('Which is heavier: a pound of feathers or a pound of bricks?');
+  assert.match(rFeathers.assistantMsg.text, /exact same/i);
+
+  const rTransitive = await ask('Alice is taller than Bob, and Bob is taller than Charlie. Who is the shortest?');
+  assert.match(rTransitive.assistantMsg.text, /Charlie is the shortest/i);
+
+  const rRev = await ask("Reverse the word 'antigravity'");
+  assert.match(rRev.assistantMsg.text, /ytivargitna/);
+
+  const rSort = await ask('Sort these numbers: 42, 7, 19, 3, 88, 12');
+  assert.match(rSort.assistantMsg.text, /3, 7, 12, 19, 42, 88/);
+
+  const rSplit = await ask('Split a $135 bill with 20% tip between 4 people');
+  assert.match(rSplit.assistantMsg.text, /\$40\.50/);
+
+  const rDrive = await ask('If I drive 180 miles at 60 mph, how long will it take?');
+  assert.match(rDrive.assistantMsg.text, /3 hour/);
+
+  const rInterest = await ask('How much is $1000 invested at 7% annual interest for 10 years?');
+  assert.match(rInterest.assistantMsg.text, /1,967\.15/);
+
+  const rLeap = await ask('Is 2028 a leap year?');
+  assert.match(rLeap.assistantMsg.text, /Yes, 2028 is a leap year/);
+
+  const rRoman = await ask('Convert 2026 to Roman numerals');
+  assert.match(rRoman.assistantMsg.text, /MMXXVI/);
+
+  const rFizz = await ask('Write FizzBuzz in Python');
+  assert.match(rFizz.assistantMsg.text, /def fizzbuzz/);
+
+  const rAnagram = await ask('Check if two strings are anagrams in JavaScript');
+  assert.match(rAnagram.assistantMsg.text, /function isAnagram/);
 
   console.log('All PrismBot 2.0 tests passed!');
 })();

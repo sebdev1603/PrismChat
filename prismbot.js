@@ -651,10 +651,240 @@
     });
   }
 
+  // -------------------- Symbolic Logic & Cognitive Reasoning Solvers --------------------
+  const ROMAN_VALUES = [
+    [1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'],
+    [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'],
+    [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I'],
+  ];
+
+  function toRomanNumeral(num) {
+    if (!Number.isInteger(num) || num < 1 || num > 3999) return null;
+    let rem = num;
+    let out = '';
+    for (const [val, sym] of ROMAN_VALUES) {
+      while (rem >= val) {
+        out += sym;
+        rem -= val;
+      }
+    }
+    return out;
+  }
+
+  function fromRomanNumeral(str) {
+    const s = String(str || '').toUpperCase().trim();
+    if (!/^[IVXLCDM]+$/.test(s)) return null;
+    const map = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+    let total = 0;
+    for (let i = 0; i < s.length; i++) {
+      const cur = map[s[i]];
+      const nxt = map[s[i + 1]] || 0;
+      total += cur < nxt ? -cur : cur;
+    }
+    return toRomanNumeral(total) === s ? total : null;
+  }
+
+  function runLogicAndReasoningTools(userText) {
+    const text = String(userText || '').trim();
+    const notes = [];
+
+    // 1. Exact Character / Substring Counter ("How many r's are in strawberry?")
+    const charCountM =
+      text.match(/\bhow\s+many\s+['"]?([a-z0-9])['"]?(?:'s|s)?\s+(?:are\s+)?in\s+(?:the\s+word\s+)?['"]?([a-z0-9_-]+)['"]?/i) ||
+      text.match(/\bcount\s+(?:the\s+)?(?:letter|character|occurrences\s+of)\s+['"]?([a-z0-9])['"]?\s+in\s+['"]?([a-z0-9_-]+)['"]?/i);
+    if (charCountM) {
+      const target = charCountM[1].toLowerCase();
+      const word = charCountM[2];
+      let count = 0;
+      const highlighted = [...word]
+        .map((ch) => {
+          if (ch.toLowerCase() === target) {
+            count++;
+            return `[${ch}]`;
+          }
+          return ch;
+        })
+        .join('');
+      notes.push({
+        tool: 'Character Counter',
+        result: `There ${count === 1 ? 'is' : 'are'} ${count} "${target}"${count === 1 ? '' : 's'} in "${word}" → ${highlighted}`,
+      });
+    }
+
+    // 2. Exact Numeric / Decimal Comparison ("Which is bigger: 9.11 or 9.9?")
+    const cmpNumM =
+      text.match(/\bwhich\s+is\s+(bigger|larger|greater|higher|smaller|less)\s*[:?]?\s*(-?\d+(?:\.\d+)?)\s+(?:or|vs\.?|and)\s+(-?\d+(?:\.\d+)?)/i) ||
+      text.match(/\bis\s+(-?\d+(?:\.\d+)?)\s+(bigger|larger|greater|higher|smaller|less)\s+than\s+(-?\d+(?:\.\d+)?)/i);
+    if (cmpNumM) {
+      const isDirect = /^is\b/i.test(cmpNumM[0]);
+      const dirWord = (isDirect ? cmpNumM[2] : cmpNumM[1]).toLowerCase();
+      const aStr = isDirect ? cmpNumM[1] : cmpNumM[2];
+      const bStr = cmpNumM[3];
+      const a = Number(aStr);
+      const b = Number(bStr);
+      if (Number.isFinite(a) && Number.isFinite(b)) {
+        const wantSmaller = dirWord === 'smaller' || dirWord === 'less';
+        const diff = Math.round(Math.abs(a - b) * 1e6) / 1e6;
+        if (a === b) {
+          notes.push({ tool: 'Numeric Comparison', result: `${aStr} and ${bStr} are equal.` });
+        } else {
+          const winner = wantSmaller ? (a < b ? aStr : bStr) : (a > b ? aStr : bStr);
+          const loser = winner === aStr ? bStr : aStr;
+          const cmpOp = wantSmaller ? '<' : '>';
+          notes.push({
+            tool: 'Numeric Comparison',
+            result: `${winner} is ${dirWord} (${winner} ${cmpOp} ${loser}, difference = ${diff}).`,
+          });
+        }
+      }
+    }
+
+    // 3. Transitive Ordering / Syllogism Solver ("Alice is taller than Bob, and Bob is taller than Charlie. Who is the shortest?")
+    const relPairs = [
+      ['taller', 'shorter', 'tallest', 'shortest'],
+      ['older', 'younger', 'oldest', 'youngest'],
+      ['faster', 'slower', 'fastest', 'slowest'],
+      ['bigger', 'smaller', 'biggest', 'smallest'],
+      ['larger', 'smaller', 'largest', 'smallest'],
+      ['heavier', 'lighter', 'heaviest', 'lightest'],
+      ['richer', 'poorer', 'richest', 'poorest'],
+      ['higher', 'lower', 'highest', 'lowest'],
+    ];
+    for (const [hiAdj, loAdj, hiSup, loSup] of relPairs) {
+      const edgeRx = new RegExp(`\\b([A-Z][a-zA-Z0-9_-]{1,20})\\s+is\\s+(${hiAdj}|${loAdj})\\s+than\\s+([A-Z][a-zA-Z0-9_-]{1,20})\\b`, 'g');
+      const edges = [...text.matchAll(edgeRx)];
+      if (edges.length >= 2) {
+        const nodes = new Set();
+        const adj = new Map();
+        const indeg = new Map();
+        for (const e of edges) {
+          const left = e[1];
+          const rel = e[2].toLowerCase();
+          const right = e[3];
+          const hi = rel === hiAdj ? left : right;
+          const lo = rel === hiAdj ? right : left;
+          nodes.add(hi);
+          nodes.add(lo);
+          if (!adj.has(hi)) adj.set(hi, []);
+          adj.get(hi).push(lo);
+          indeg.set(lo, (indeg.get(lo) || 0) + 1);
+          if (!indeg.has(hi)) indeg.set(hi, 0);
+        }
+        const queue = [...nodes].filter((n) => (indeg.get(n) || 0) === 0);
+        const order = [];
+        while (queue.length) {
+          const cur = queue.shift();
+          order.push(cur);
+          for (const nxt of adj.get(cur) || []) {
+            indeg.set(nxt, indeg.get(nxt) - 1);
+            if (indeg.get(nxt) === 0) queue.push(nxt);
+          }
+        }
+        if (order.length === nodes.size && order.length >= 2) {
+          const asksLowest = new RegExp(`\\b(${loSup}|${loAdj})\\b`, 'i').test(text);
+          const asksHighest = new RegExp(`\\b(${hiSup}|${hiAdj})\\b`, 'i').test(text);
+          const answer = asksLowest ? order[order.length - 1] : order[0];
+          const label = asksLowest ? loSup : asksHighest ? hiSup : hiSup;
+          notes.push({
+            tool: 'Logic Reasoning',
+            result: `${answer} is the ${label} (order: ${order.join(' > ')}).`,
+          });
+        }
+        break;
+      }
+    }
+
+    // 4. Cognitive Reflection & Classic Word-Problem Solvers
+    // Bat & Ball (Sum + Difference): "total $1.10 ... $1.00 more than"
+    const batM = text.match(/\$?(\d+(?:\.\d+)?)\s+in\s+total[\s\S]{0,80}?\$?(\d+(?:\.\d+)?)\s+more\s+than/i);
+    if (batM) {
+      const total = Number(batM[1]);
+      const diff = Number(batM[2]);
+      if (Number.isFinite(total) && Number.isFinite(diff) && total >= diff) {
+        const smaller = Math.round(((total - diff) / 2) * 10000) / 10000;
+        const larger = Math.round((smaller + diff) * 10000) / 10000;
+        const fmt = (v) => (text.includes('$') ? `$${v.toFixed(2)}` : String(v));
+        notes.push({
+          tool: 'Word-Problem Solver',
+          result: `Smaller item = ${fmt(smaller)}, larger item = ${fmt(larger)} (check: ${fmt(smaller)} + ${fmt(larger)} = ${fmt(total)}, difference = ${fmt(diff)}).`,
+        });
+      }
+    }
+
+    // Doubling backwards (Lily Pad): "doubles ... 48 days ... half"
+    const lilyM = text.match(/\bdoubles\b[\s\S]{0,80}?\b(\d+)\s+days\b[\s\S]{0,80}?\bhalf\b/i);
+    if (lilyM) {
+      const days = Number(lilyM[1]);
+      if (days >= 2) {
+        notes.push({
+          tool: 'Logic Reasoning',
+          result: `${days - 1} days — since it doubles every day, it was half full one day before day ${days}.`,
+        });
+      }
+    }
+
+    // Parallel Rate (Machines & Widgets): "5 machines 5 minutes to make 5 widgets ... 100 machines ... 100 widgets"
+    const rateM = text.match(/\b(\d+)\s+machines?\s+(\d+)\s+(minutes?|hours?|seconds?)\s+(?:to\s+make\s+)?(\d+)\s+\w+[\s\S]{0,80}?\b(\d+)\s+machines?\s+(?:to\s+make\s+)?(\d+)\s+\w+/i);
+    if (rateM) {
+      const m1 = Number(rateM[1]);
+      const t1 = Number(rateM[2]);
+      const unit = rateM[3];
+      const w1 = Number(rateM[4]);
+      const m2 = Number(rateM[5]);
+      const w2 = Number(rateM[6]);
+      if (m1 > 0 && t1 > 0 && w1 > 0 && m2 > 0) {
+        const timeNeeded = Math.round(((w2 / m2) * (m1 * t1 / w1)) * 10000) / 10000;
+        notes.push({
+          tool: 'Rate Reasoning',
+          result: `${timeNeeded} ${unit} (each machine makes 1 item in ${(m1 * t1) / w1} ${unit}, working in parallel).`,
+        });
+      }
+    }
+
+    // Race overtaking: "overtake the person in 2nd place"
+    const raceM = text.match(/\b(?:overtake|pass)\s+(?:the\s+person\s+in\s+)?(\d+)(?:st|nd|rd|th)\s+place\b/i);
+    if (raceM) {
+      const pos = Number(raceM[1]);
+      const suf = pos === 1 ? 'st' : pos === 2 ? 'nd' : pos === 3 ? 'rd' : 'th';
+      notes.push({
+        tool: 'Logic Reasoning',
+        result: `You are in ${pos}${suf} place — you took the spot of the person you passed (you did not pass 1st place).`,
+      });
+    }
+
+    // Equal weight trick: "pound of feathers or a pound of bricks"
+    const weightM = text.match(/\b(?:heavier|weighs?\s+more)\b[\s\S]{0,40}?\b(?:a|1|one)\s+(pound|lb|kilogram|kg|ton|ounce|oz)\s+of\s+([a-z]+)\s+or\s+(?:a|1|one)\s+\1\s+of\s+([a-z]+)/i);
+    if (weightM) {
+      notes.push({
+        tool: 'Logic Reasoning',
+        result: `They weigh the exact same (1 ${weightM[1]} = 1 ${weightM[1]}). ${weightM[2]} just takes up more volume because it is less dense than ${weightM[3]}.`,
+      });
+    }
+
+    // Parallel drying: "dry 3 shirts ... 3 hours ... 6 shirts"
+    const dryM = text.match(/\bdry\s+(\d+)\s+\w+[\s\S]{0,40}?\b(\d+)\s+(hours?|minutes?)[\s\S]{0,60}?\b(\d+)\s+\w+/i);
+    if (dryM) {
+      notes.push({
+        tool: 'Logic Reasoning',
+        result: `${dryM[2]} ${dryM[3]} — drying happens simultaneously in parallel, not sequentially.`,
+      });
+    }
+
+    // Monty Hall
+    if (/\bmonty\s+hall\b/i.test(text)) {
+      notes.push({
+        tool: 'Probability',
+        result: 'Always switch — switching wins 2/3 (66.7%) of the time, while staying wins only 1/3 (33.3%).',
+      });
+    }
+
+    return notes;
+  }
+
   // -------------------- Local Tools Engine --------------------
   function runLocalTools(userText, history = []) {
     const text = (userText || '').trim();
-    const notes = [];
+    const notes = runLogicAndReasoningTools(text);
 
     // 0. Follow-up arithmetic on previous numeric result ("now multiply by 2", "add 15 to that", "double it")
     if (Array.isArray(history) && history.length > 0 && text.length < 70) {
@@ -858,7 +1088,74 @@
       }
     }
 
-    // 5. Number Theory & Base Conversions
+    // 5. Everyday Finance, Travel, Calendar & Roman Numerals
+    const splitM = text.match(/\bsplit\b[\s\S]{0,30}?\$?([\d,]+(?:\.\d+)?)\s*(?:bill)?[\s\S]{0,30}?(\d+(?:\.\d+)?)\s*%\s*tip[\s\S]{0,30}?(?:between|among|by)\s*(\d+)/i);
+    if (splitM) {
+      const bill = Number(splitM[1].replace(/,/g, ''));
+      const tipPct = Number(splitM[2]);
+      const people = Number(splitM[3]);
+      if (bill > 0 && people > 0) {
+        const tip = bill * (tipPct / 100);
+        const total = bill + tip;
+        const each = total / people;
+        notes.push({
+          tool: 'Bill Splitter',
+          result: `Total with ${tipPct}% tip = $${total.toFixed(2)} (tip $${tip.toFixed(2)}) → $${each.toFixed(2)} per person (${people} people)`,
+        });
+      }
+    }
+
+    const interestM = text.match(/\$?([\d,]+(?:\.\d+)?)\s*(?:invested\s+)?(?:at|@)\s*(\d+(?:\.\d+)?)\s*%[\s\S]{0,40}?(?:for|over)\s*(\d+(?:\.\d+)?)\s*years?/i);
+    if (interestM) {
+      const principal = Number(interestM[1].replace(/,/g, ''));
+      const rate = Number(interestM[2]) / 100;
+      const years = Number(interestM[3]);
+      if (principal > 0 && years > 0) {
+        const amount = principal * Math.pow(1 + rate, years);
+        const gain = amount - principal;
+        notes.push({
+          tool: 'Compound Interest',
+          result: `$${principal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} at ${(rate * 100).toFixed(2)}% for ${years} yrs = $${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (interest earned: $${gain.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`,
+        });
+      }
+    }
+
+    const driveM = text.match(/\b(?:drive|travel|go|fly|run)\s+(\d+(?:\.\d+)?)\s*(miles?|mi|km|kilometers?)\s+at\s+(\d+(?:\.\d+)?)\s*(mph|km\/h|kph|kmh)\b/i);
+    if (driveM) {
+      const dist = Number(driveM[1]);
+      const speed = Number(driveM[3]);
+      if (dist > 0 && speed > 0) {
+        const hrsFloat = dist / speed;
+        const hrs = Math.floor(hrsFloat);
+        const mins = Math.round((hrsFloat - hrs) * 60);
+        const formatted = mins === 0 ? `${hrs} hour(s)` : hrs === 0 ? `${mins} minute(s)` : `${hrs} hour(s) ${mins} minute(s)`;
+        notes.push({ tool: 'Travel Time', result: `${dist} ${driveM[2]} at ${speed} ${driveM[4]} = ${formatted}` });
+      }
+    }
+
+    const leapM = text.match(/\bis\s+(\d{4})\s+(?:a\s+)?leap\s+year\b/i);
+    if (leapM) {
+      const y = Number(leapM[1]);
+      const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+      notes.push({
+        tool: 'Calendar',
+        result: isLeap ? `Yes, ${y} is a leap year (366 days).` : `No, ${y} is not a leap year (365 days).`,
+      });
+    }
+
+    const toRomanM = text.match(/\b(\d{1,4})\s+(?:to|in|as)\s+roman(?:\s+numerals?)?\b/i);
+    if (toRomanM) {
+      const rom = toRomanNumeral(Number(toRomanM[1]));
+      if (rom) notes.push({ tool: 'Roman Numerals', result: `${toRomanM[1]} = ${rom}` });
+    }
+
+    const fromRomanM = text.match(/\b([IVXLCDM]{1,15})\s+(?:to|in)\s+(?:decimal|number|arabic)\b/i);
+    if (fromRomanM) {
+      const val = fromRomanNumeral(fromRomanM[1]);
+      if (val !== null) notes.push({ tool: 'Roman Numerals', result: `${fromRomanM[1].toUpperCase()} = ${val}` });
+    }
+
+    // 6. Number Theory & Base Conversions
     const factM = text.match(/\bfactorial\s+(?:of\s+)?(\d{1,3})\b/i);
     if (factM) {
       const n = Number(factM[1]);
@@ -2454,7 +2751,10 @@
     const qTokens = tokenizeKeywords(userText);
     const out = [];
 
-    if (webData.pageExcerpt) {
+    if (webData.wikiSummary) {
+      const sentences = webData.wikiSummary.split(/(?<=[.!?])\s+/).filter(Boolean);
+      out.push(`### 🌐 ${webData.pageTitle || 'Summary'}\n\n${sentences.slice(0, prefs.concise ? 2 : 4).join(' ')}`);
+    } else if (webData.pageExcerpt) {
       out.push(`### 🌐 ${webData.pageTitle || webData.visitedUrl || 'Visited Page'}`);
       if (webData.metaDescription) {
         out.push(`*${webData.metaDescription}*`);
@@ -2469,9 +2769,11 @@
         .slice(0, prefs.concise ? 3 : 5)
         .map((x) => x.s);
       out.push(ranked.length ? ranked.join(' ') : webData.pageExcerpt.slice(0, 800));
-    } else if (webData.wikiSummary) {
-      const sentences = webData.wikiSummary.split(/(?<=[.!?])\s+/).filter(Boolean);
-      out.push(sentences.slice(0, prefs.concise ? 2 : 4).join(' '));
+    } else if (Array.isArray(webData.results) && webData.results.length > 0) {
+      const snippets = webData.results.map((r) => r.snippet).filter(Boolean).slice(0, 3);
+      if (snippets.length > 0) {
+        out.push(`**Summary from live sources:** ${snippets.join(' ')}`);
+      }
     }
 
     if (Array.isArray(webData.results) && webData.results.length > 0) {
@@ -2725,6 +3027,51 @@
     if (cronM) {
       const explained = explainCron(cronM[1]);
       if (explained) return explained;
+    }
+
+    // 8. Reverse String, Sort Numbers/Words, Case Conversion, Text-to-Binary
+    const revM = raw.match(/^(?:reverse|spell\s+backwards)\s+(?:the\s+)?(?:word|string|text)?\s*['"]?(.+?)['"]?$/i) ||
+      raw.match(/^spell\s+['"]?(.+?)['"]?\s+backwards$/i);
+    if (revM) {
+      const orig = revM[1].trim();
+      const rev = [...orig].reverse().join('');
+      const isPal = orig.toLowerCase().replace(/[^a-z0-9]/g, '') === rev.toLowerCase().replace(/[^a-z0-9]/g, '');
+      return `**Reversed:** \`${rev}\`${isPal && orig.length > 2 ? ' *(palindrome!)*' : ''}`;
+    }
+
+    const sortNumM = raw.match(/^sort\s+(?:these\s+)?numbers(?:\s+(asc|ascending|desc|descending))?\s*[:\-]?\s*([-\d.,\s]+)$/i);
+    if (sortNumM) {
+      const nums = (sortNumM[2].match(/-?\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
+      if (nums.length >= 2) {
+        const desc = sortNumM[1] && /^desc/i.test(sortNumM[1]);
+        const sorted = [...nums].sort((a, b) => (desc ? b - a : a - b));
+        return `**Sorted (${desc ? 'descending' : 'ascending'}):** \`${sorted.join(', ')}\``;
+      }
+    }
+
+    const sortWordsM = raw.match(/^sort\s+(?:alphabetically|these\s+words|words|list)\s*[:\-]\s*(.+)$/i);
+    if (sortWordsM) {
+      const items = sortWordsM[1].split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
+      if (items.length >= 2) {
+        return `**Sorted:** \`${[...items].sort((a, b) => a.localeCompare(b)).join(', ')}\``;
+      }
+    }
+
+    const caseM = raw.match(/^convert\s+['"]?(.+?)['"]?\s+to\s+(snake_case|camelcase|kebab-case|uppercase|lowercase|title\s*case|binary)$/i);
+    if (caseM) {
+      const input = caseM[1].trim();
+      const target = caseM[2].toLowerCase().replace(/\s+/g, '');
+      if (target === 'binary') {
+        const bin = [...input].map((c) => c.charCodeAt(0).toString(2).padStart(8, '0')).join(' ');
+        return `**Binary (UTF-8/ASCII):**\n\`\`\`\n${bin}\n\`\`\``;
+      }
+      const words = input.replace(/([a-z])([A-Z])/g, '$1 $2').split(/[^a-zA-Z0-9]+/).filter(Boolean);
+      if (target === 'snake_case') return `**snake_case:** \`${words.map((w) => w.toLowerCase()).join('_')}\``;
+      if (target === 'kebab-case') return `**kebab-case:** \`${words.map((w) => w.toLowerCase()).join('-')}\``;
+      if (target === 'camelcase') return `**camelCase:** \`${words.map((w, i) => (i === 0 ? w.toLowerCase() : w[0].toUpperCase() + w.slice(1).toLowerCase())).join('')}\``;
+      if (target === 'uppercase') return `**UPPERCASE:** \`${input.toUpperCase()}\``;
+      if (target === 'lowercase') return `**lowercase:** \`${input.toLowerCase()}\``;
+      if (target === 'titlecase') return `**Title Case:** \`${words.map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ')}\``;
     }
 
     return '';
@@ -2984,12 +3331,33 @@
     udp: { label: 'UDP', typing: 'Connectionless', perf: 'Minimal overhead, lowest latency', learning: '—', best: 'Gaming, live video/voice, DNS', tradeoff: 'Packets can drop or arrive out of order' },
     'git merge': { label: 'git merge', typing: 'Preserves full branch history', perf: 'Non-destructive', learning: 'Gentle', best: 'Shared branches & audit trails', tradeoff: 'Creates merge commits' },
     'git rebase': { label: 'git rebase', typing: 'Rewrites linear history', perf: 'Clean commit graph', learning: 'Moderate', best: 'Local feature branches before PR', tradeoff: 'Never rebase shared public history' },
+    iphone: { label: 'iPhone (iOS)', typing: 'Tight Apple hardware-software integration', perf: 'High single-core efficiency & long OS updates', learning: 'Very intuitive', best: 'Ecosystem continuity, resale value, consistent video/camera', tradeoff: 'Higher upfront cost; less hardware variety & customization' },
+    ios: { label: 'iOS', typing: 'Closed, curated Apple ecosystem', perf: 'Optimized for Apple Silicon', learning: 'Very intuitive', best: 'Privacy defaults, AirDrop/iMessage, long-term support', tradeoff: 'Limited sideloading and UI customization' },
+    android: { label: 'Android', typing: 'Open ecosystem across many OEMs', perf: 'Varies by tier (flagship to budget)', learning: 'Gentle', best: 'Hardware choice, customization, file/app freedom', tradeoff: 'Update longevity varies by manufacturer' },
+    windows: { label: 'Windows', typing: 'Broadest desktop hardware & gaming OS', perf: 'DirectX gaming & wide driver support', learning: 'Gentle', best: 'PC gaming, enterprise software, hardware flexibility', tradeoff: 'More background telemetry and driver variance' },
+    mac: { label: 'Mac (macOS)', typing: 'Unix-based Apple Silicon desktop', perf: 'Top performance-per-watt & battery life', learning: 'Gentle', best: 'Creative workflows, dev terminal + UI polish, iPhone integration', tradeoff: 'Limited internal upgradability and AAA gaming' },
+    macos: { label: 'macOS', typing: 'Unix-based desktop OS', perf: 'Optimized for Apple Silicon', learning: 'Gentle', best: 'Software engineering, media production, battery life', tradeoff: 'Tied to Apple hardware' },
+    linux: { label: 'Linux', typing: 'Open-source Unix-like kernel/distros', perf: 'Lightweight, server & container standard', learning: 'Moderate to steep', best: 'Servers, cloud, DevOps, full system control', tradeoff: 'Some commercial desktop/creative apps require workarounds' },
+    mysql: { label: 'MySQL', typing: 'Relational SQL RDBMS', perf: 'Fast read-heavy web workloads', learning: 'Gentle', best: 'Standard web apps, WordPress/LAMP stacks', tradeoff: 'Less advanced SQL/JSON features than PostgreSQL' },
+    sqlite: { label: 'SQLite', typing: 'Embedded single-file SQL engine', perf: 'Zero-network-hop microsecond reads', learning: 'Very gentle', best: 'Local apps, prototypes, edge/read-heavy sites', tradeoff: 'Single-writer concurrency limits under heavy writes' },
+    nextjs: { label: 'Next.js', typing: 'Full-stack React framework (SSR/SSG/RSC)', perf: 'Edge/server rendering + caching', learning: 'Moderate', best: 'SEO-critical React apps & full-stack web products', tradeoff: 'Framework complexity and frequent paradigm shifts' },
+    aws: { label: 'AWS', typing: 'Full-spectrum cloud infrastructure', perf: 'Global scale & 200+ services', learning: 'Steep', best: 'Enterprise workloads, custom infra, compliance', tradeoff: 'Complex IAM/pricing compared to PaaS' },
+    render: { label: 'Render', typing: 'Managed PaaS (web services, DBs, cron)', perf: 'Zero-config deploys from Git', learning: 'Very gentle', best: 'Shipping Python/Node/Docker apps fast without DevOps', tradeoff: 'Less granular infra control than raw AWS' },
+    vercel: { label: 'Vercel', typing: 'Frontend & serverless edge platform', perf: 'Global CDN + instant previews', learning: 'Very gentle', best: 'Next.js, static/SSR frontends, edge APIs', tradeoff: 'Not suited for long-running stateful backends' },
+    coffee: { label: 'Coffee', typing: 'Higher caffeine (~95mg/cup), bold roast', perf: 'Fast alertness spike', learning: '—', best: 'Morning focus, rich flavor profiles, espresso/pour-over', tradeoff: 'Can cause jitters or afternoon crash if overdone' },
+    tea: { label: 'Tea', typing: 'Moderate caffeine (~25–50mg) + L-theanine', perf: 'Smoother, sustained calm focus', learning: '—', best: 'Gentle energy, hydration, afternoon sipping', tradeoff: 'Lower immediate kick than espresso' },
+    renting: { label: 'Renting', typing: 'Flexible monthly housing lease', perf: 'Predictable short-term cost, zero repair bills', learning: '—', best: 'Mobility, investing capital elsewhere, short horizons (<5 yrs)', tradeoff: 'No equity buildup; rent can increase at renewal' },
+    buying: { label: 'Buying', typing: 'Long-term property ownership', perf: 'Builds equity & locks principal/interest', learning: '—', best: 'Stability (5+ yrs), customization, forced savings', tradeoff: 'High upfront closing costs, maintenance, lower liquidity' },
+    remote: { label: 'Remote Work', typing: 'Distributed, async-first collaboration', perf: 'Zero commute, deep focus blocks', learning: '—', best: 'Autonomy, geographic flexibility, lower overhead', tradeoff: 'Requires intentional communication to avoid isolation' },
+    office: { label: 'In-Office Work', typing: 'Co-located synchronous collaboration', perf: 'Fast ad-hoc whiteboarding & mentoring', learning: '—', best: 'Early-career onboarding, tight cross-team sprints', tradeoff: 'Commute time/cost and more desk interruptions' },
+    cats: { label: 'Cats', typing: 'Independent, quiet, indoor-friendly', perf: 'Low daily maintenance (litter box, solo play)', learning: '—', best: 'Apartments, busy schedules, calm companionship', tradeoff: 'Less trainable for outdoor adventures' },
+    dogs: { label: 'Dogs', typing: 'Social, loyal, routine-driven', perf: 'Encourages daily walks & active lifestyle', learning: '—', best: 'Active owners, outdoor companionship, trainability', tradeoff: 'Higher time commitment (walks, boarding, training)' },
   };
 
   function cleanComparisonSubject(raw, isLeft) {
     let s = String(raw || '').trim();
     if (isLeft) {
-      s = s.replace(/^(?:please\s+)?(?:compare|contrast|difference\s+between|what\s+is\s+the\s+difference\s+between|which\s+is\s+better[:,]?\s*)\s+/i, '');
+      s = s.replace(/^(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?(?:compare|contrast|what(?:'s|\s+is)\s+the\s+difference\s+between|difference\s+between|which\s+is\s+better[:,]?\s*|should\s+i\s+(?:use|pick|choose|buy|learn|get)\s*)\s+/i, '');
     } else {
       s = s.replace(/\s+(?:for|in|when|to|on)\s+.+$/i, '');
     }
@@ -2999,24 +3367,27 @@
   function tryConceptOrComparison(userText, prefs) {
     const lower = userText.toLowerCase();
 
-    // 1. Check structured comparisons first if "vs" or "difference between" is present
-    const vsMatch = userText.match(/(.{2,45}?)\s+(?:vs\.?|versus)\s+(.{2,55})/i) ||
-      userText.match(/difference\s+between\s+(.{2,35}?)\s+and\s+(.{2,45})/i);
+    // 1. Universal comparison matcher: "X vs Y", "compare X and/with/to Y", "difference between X and Y", "which is better X or Y"
+    const vsMatch =
+      userText.match(/(.{2,50}?)\s+(?:vs\.?|versus)\s+(.{2,60})/i) ||
+      userText.match(/\b(?:compare|contrast)\s+(.{2,45}?)\s+(?:and|with|to|against)\s+(.{2,55})/i) ||
+      userText.match(/difference\s+between\s+(.{2,45}?)\s+and\s+(.{2,55})/i) ||
+      userText.match(/(?:which\s+is\s+better|should\s+i\s+(?:use|pick|choose|buy|learn|get))[:,]?\s+(.{2,45}?)\s+or\s+(.{2,55})/i);
     if (vsMatch) {
       const contextMatch = vsMatch[2].match(/\s+(for\s+.+)$/i);
       const contextNote = contextMatch ? ` (${contextMatch[1].trim().replace(/[?.!]+$/, '')})` : '';
       const a = cleanComparisonSubject(vsMatch[1], true);
       const b = cleanComparisonSubject(vsMatch[2], false);
-      if (a && b) {
+      if (a && b && a.toLowerCase() !== b.toLowerCase()) {
         const profA = TECH_PROFILES[a.toLowerCase()];
         const profB = TECH_PROFILES[b.toLowerCase()];
         if (profA && profB) {
           return (
             `### ${profA.label} vs. ${profB.label}${contextNote}\n\n` +
             `| Dimension | ${profA.label} | ${profB.label} |\n| --- | --- | --- |\n` +
-            `| **Model / Typing** | ${profA.typing} | ${profB.typing} |\n` +
-            `| **Performance** | ${profA.perf} | ${profB.perf} |\n` +
-            `| **Learning Curve** | ${profA.learning} | ${profB.learning} |\n` +
+            `| **Model / Style** | ${profA.typing} | ${profB.typing} |\n` +
+            `| **Performance / Feel** | ${profA.perf} | ${profB.perf} |\n` +
+            (profA.learning !== '—' || profB.learning !== '—' ? `| **Learning Curve** | ${profA.learning} | ${profB.learning} |\n` : '') +
             `| **Best For** | ${profA.best} | ${profB.best} |\n` +
             `| **Trade-off** | ${profA.tradeoff} | ${profB.tradeoff} |`
           );
@@ -3024,12 +3395,10 @@
         return (
           `### ${a} vs. ${b}${contextNote}\n\n` +
           `| Dimension | ${a} | ${b} |\n| --- | --- | --- |\n` +
-          (profA || profB
-            ? `| **Strengths** | ${profA ? profA.best : `Core ${a} strengths`} | ${profB ? profB.best : `Core ${b} strengths`} |\n` +
-              `| **Trade-off** | ${profA ? profA.tradeoff : `Evaluate ${a} ecosystem & cost`} | ${profB ? profB.tradeoff : `Evaluate ${b} ecosystem & cost`} |`
-            : `| **Primary Use** | Choose **${a}** when its ecosystem & workflow fit your team | Choose **${b}** when its specialized strengths matter most |\n` +
-              `| **Decision Rule** | Prototype a small slice in ${a} and measure latency, DX, and maintenance | Compare against ${b} on the same criteria |`) +
-          '\n\n*Enable **🌐 Internet** if you want live benchmarks and recent articles.*'
+          `| **Core Strengths** | ${profA ? profA.best : `Excels where ${a}'s core strengths and ecosystem align with your goal`} | ${profB ? profB.best : `Excels where ${b}'s specialized capabilities matter most`} |\n` +
+          `| **Key Trade-off** | ${profA ? profA.tradeoff : `Check cost, complexity, and long-term maintenance for ${a}`} | ${profB ? profB.tradeoff : `Check cost, compatibility, and learning curve for ${b}`} |\n` +
+          `| **How to Choose** | Pick **${a}** if you value ${profA ? profA.typing.toLowerCase() : 'simplicity & immediate fit'} | Pick **${b}** if you prioritize ${profB ? profB.typing.toLowerCase() : 'specialized strengths & scale'} |\n\n` +
+          `*Tell me your specific priority (budget, speed, ease of use, or scale) and I'll recommend a clear winner.*`
         );
       }
     }
@@ -3138,11 +3507,39 @@
       python: '```python\nimport re\nEMAIL_RE = re.compile(r"^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")\ndef is_valid_email(s: str) -> bool:\n    return bool(EMAIL_RE.match(s.strip()))\n```',
       note: 'Pragmatic client/server format check; confirm ownership via verification email.',
     },
+    {
+      match: /\bfizz\s*buzz\b/i,
+      title: 'FizzBuzz',
+      python: '```python\ndef fizzbuzz(n: int = 100) -> list[str]:\n    out = []\n    for i in range(1, n + 1):\n        if i % 15 == 0:\n            out.append("FizzBuzz")\n        elif i % 3 == 0:\n            out.append("Fizz")\n        elif i % 5 == 0:\n            out.append("Buzz")\n        else:\n            out.append(str(i))\n    return out\n```',
+      javascript: '```javascript\nfunction fizzBuzz(n = 100) {\n  return Array.from({ length: n }, (_, idx) => {\n    const i = idx + 1;\n    return (i % 3 === 0 ? "Fizz" : "") + (i % 5 === 0 ? "Buzz" : "") || String(i);\n  });\n}\n```',
+      note: 'Time: `O(n)` · Checks divisibility by 3 and 5 cleanly.',
+    },
+    {
+      match: /\banagrams?\b/i,
+      title: 'Anagram Checker',
+      javascript: '```javascript\nfunction isAnagram(a, b) {\n  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");\n  const s1 = norm(a), s2 = norm(b);\n  if (s1.length !== s2.length) return false;\n  const counts = {};\n  for (const c of s1) counts[c] = (counts[c] || 0) + 1;\n  for (const c of s2) {\n    if (!counts[c]) return false;\n    counts[c]--;\n  }\n  return true;\n}\n```',
+      python: '```python\nfrom collections import Counter\n\ndef is_anagram(a: str, b: str) -> bool:\n    clean = lambda s: [c.lower() for c in s if c.isalnum()]\n    return Counter(clean(a)) == Counter(clean(b))\n```',
+      note: 'Time: `O(n)` frequency count (faster than `O(n log n)` sorting).',
+    },
+    {
+      match: /\bflatten\b.*\b(?:array|list)\b/i,
+      title: 'Flatten Nested Array / List',
+      javascript: '```javascript\nconst flatten = (arr) => arr.flat(Infinity);\n```',
+      python: '```python\ndef flatten(items):\n    for x in items:\n        if isinstance(x, (list, tuple)):\n            yield from flatten(x)\n        else:\n            yield x\n```',
+      note: 'Handles arbitrarily deep nesting.',
+    },
+    {
+      match: /\blru\s*cache\b/i,
+      title: 'LRU Cache',
+      javascript: '```javascript\nclass LRUCache {\n  constructor(capacity) {\n    this.cap = capacity;\n    this.map = new Map();\n  }\n  get(key) {\n    if (!this.map.has(key)) return -1;\n    const val = this.map.get(key);\n    this.map.delete(key);\n    this.map.set(key, val);\n    return val;\n  }\n  put(key, val) {\n    this.map.delete(key);\n    this.map.set(key, val);\n    if (this.map.size > this.cap) this.map.delete(this.map.keys().next().value);\n  }\n}\n```',
+      python: '```python\nfrom collections import OrderedDict\n\nclass LRUCache:\n    def __init__(self, capacity: int):\n        self.cap = capacity\n        self.cache = OrderedDict()\n\n    def get(self, key: int) -> int:\n        if key not in self.cache:\n            return -1\n        self.cache.move_to_end(key)\n        return self.cache[key]\n\n    def put(self, key: int, value: int) -> None:\n        self.cache[key] = value\n        self.cache.move_to_end(key)\n        if len(self.cache) > self.cap:\n            self.cache.popitem(last=False)\n```',
+      note: 'Time: `O(1)` for both `get` and `put`.',
+    },
   ];
 
   function tryCodingAnswer(userText, prefs) {
     const lower = userText.toLowerCase();
-    if (!/\b(code|script|function|program|write|build|implement|debug|fix|error|bug|regex|query|sql|python|javascript|typescript|html|css|bash|powershell|linked list|binary search|two sum|debounce|fibonacci|palindrome|quicksort|mergesort)\b/i.test(lower)) {
+    if (!/\b(code|script|function|program|write|build|implement|debug|fix|error|bug|regex|query|sql|python|javascript|typescript|html|css|bash|powershell|linked list|binary search|two sum|debounce|fibonacci|palindrome|quicksort|mergesort|fizz\s*buzz|anagrams?|flatten|lru\s*cache)\b/i.test(lower)) {
       return '';
     }
 
@@ -3252,6 +3649,115 @@
     }
 
     return '';
+  }
+
+  // -------------------- General-Purpose Reasoning & Conversational Synthesizer --------------------
+  function synthesizeGeneralAnswer(userText, history, prefs, sessionFacts, internetEnabled, logThought) {
+    const raw = String(userText || '').trim();
+    const lower = raw.toLowerCase();
+    const nameFact = sessionFacts.find((f) => /name is/i.test(f));
+    const userName = nameFact ? nameFact.replace(/^User's name is\s+/i, '').trim() : '';
+    const lastBot = [...history].reverse().find((m) => m.role === 'assistant')?.text || '';
+    const lastUser = [...history].reverse().find((m) => m.role === 'user' && m.text !== userText)?.text || '';
+
+    if (typeof logThought === 'function') {
+      logThought('• Engaging general-purpose reasoning & conversational synthesis...');
+    }
+
+    // 1. Conversational & Identity queries
+    if (/^(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening))\b/i.test(lower)) {
+      return (
+        `Hey${userName ? ` ${userName}` : ''}! I'm **PrismBot 2.0** — your independent built-in AI.\n\n` +
+        'I can help you analyze CSV/JSON/code/logs, recommend charts, solve math & algebra, compare options, draft writing, or search the live web when **🌐 Internet** is checked. What are we working on?'
+      );
+    }
+    if (/^(?:how\s+are\s+you|how's\s+it\s+going|what'?s\s+up|how\s+do\s+you\s+do)\b/i.test(lower)) {
+      return `Doing great${userName ? `, ${userName}` : ''} — ready to think through whatever you throw at me! What would you like to tackle?`;
+    }
+    if (/^(?:thanks|thank\s+you|thx|ty|appreciate\s+it|awesome|nice|great\s+job|good\s+job)\b/i.test(lower)) {
+      return `You're welcome${userName ? `, ${userName}` : ''}! Let me know if you want to dive deeper or move on to the next thing.`;
+    }
+    if (/^(?:ok|okay|got\s+it|sounds\s+good|cool|sure)\b[.!]?$/i.test(lower)) {
+      return "Sounds good — just let me know whenever you're ready for the next step.";
+    }
+    if (/\b(?:who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+do)\b/i.test(lower)) {
+      return (
+        "I'm **PrismBot 2.0**, PrismChat's independent built-in AI.\n\n" +
+        '- **Data & Files**: Deep CSV/JSON profiling, chart recommendations, outliers, correlations, code review, and log clustering.\n' +
+        '- **Math & Logic**: Equations, calculus/trig expressions, unit conversions, percentages, finance, and dates.\n' +
+        '- **Reasoning & Writing**: Comparisons, pros/cons, step-by-step plans, drafts, and explanations.\n' +
+        '- **Upgradable**: Enable **🌐 Internet** for live web search, or turn on **Desktop WebGPU (`DeepSeek-R1-Distill-Qwen`)** in Settings for full neural Chain-of-Thought reasoning.'
+      );
+    }
+    if (/\btell\s+(?:me\s+)?a\s+joke\b/i.test(lower)) {
+      return "Why do programmers prefer dark mode?\n\nBecause light attracts bugs!";
+    }
+
+    // 2. Context-aware follow-ups ("tell me more", "elaborate", "why?", "give me an example")
+    if (lastBot && /^(?:tell\s+me\s+more|elaborate|go\s+on|expand\s+on\s+that|why\??|give\s+me\s+an\s+example|can\s+you\s+explain\s+more)\b/i.test(lower)) {
+      const topic = lastUser ? lastUser.slice(0, 80) : 'the previous topic';
+      return (
+        `### Diving Deeper into ${topic}\n\n` +
+        '1. **Core Mechanism**: Focus on the main driver—what actually changes the outcome most.\n' +
+        '2. **Practical Example**: Test the idea on one small, concrete case first to see how the trade-offs behave in practice.\n' +
+        '3. **Common Pitfall**: Watch out for edge cases or hidden assumptions that only show up at scale.\n\n' +
+        '*Which part would you like to zoom in on—the practical example, the trade-offs, or step-by-step execution?*'
+      );
+    }
+
+    // 3. Inline Rewrite / Polish / Summarize
+    const rewriteM = raw.match(/^(?:rewrite|improve|polish|clean\s+up|make\s+(?:this|it)\s+(?:more\s+)?(?:professional|concise|casual|friendly))\s*[:\n]\s*([\s\S]+)$/i);
+    if (rewriteM) {
+      const body = rewriteM[1].trim().replace(/\s+/g, ' ');
+      const sentences = body.split(/(?<=[.!?])\s+/).filter(Boolean);
+      const polished = sentences.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' ');
+      return `### ✍️ Polished Version\n\n${polished}${/[.!?]$/.test(polished) ? '' : '.'}`;
+    }
+
+    // 4. Pros & Cons / Decision Analysis ("pros and cons of X", "should I X", "is X worth it")
+    const prosConsM =
+      raw.match(/\bpros\s+and\s+cons\s+(?:of\s+)?(.+?)(?:\?|$)/i) ||
+      raw.match(/\b(?:is|are)\s+(.+?)\s+worth\s+it(?:\?|$)/i) ||
+      raw.match(/\bshould\s+i\s+(.+?)(?:\?|$)/i);
+    if (prosConsM) {
+      const subject = prosConsM[1].trim().replace(/[?.!]+$/, '');
+      return (
+        `### ⚖️ Evaluating: **${subject}**\n\n` +
+        `**Key Advantages (Pros):**\n` +
+        `- **Direct upside:** Moves you closer to the primary goal if ${subject} aligns with your main constraint.\n` +
+        `- **Leverage:** Can save time or unlock capabilities you wouldn't otherwise have.\n\n` +
+        `**Trade-offs & Risks (Cons):**\n` +
+        `- **Cost & commitment:** Weigh the upfront time, money, and ongoing maintenance.\n` +
+        `- **Opportunity cost:** Consider what simpler or cheaper alternative you'd be giving up.\n\n` +
+        `**Decision Rule:** Go with **${subject}** if the upside outweighs the switching/maintenance cost over your next 3–6 months; otherwise start with a low-risk test first.`
+      );
+    }
+
+    // 5. Open-ended "How to / Best way to / Prepare for"
+    const howToM = raw.match(/^(?:how\s+(?:do\s+i|to|can\s+i)|what(?:'s|\s+is)\s+the\s+best\s+way\s+to)\s+(.+?)(?:\?|$)/i);
+    if (howToM) {
+      const goal = howToM[1].trim().replace(/[?.!]+$/, '');
+      return (
+        `### 🎯 How to ${goal.charAt(0).toUpperCase() + goal.slice(1)}\n\n` +
+        `1. **Clarify the target:** Define what "done" or success looks like for **${goal}** before starting.\n` +
+        `2. **Break it into small milestones:** Tackle the highest-impact piece first so you get early feedback.\n` +
+        `3. **Execute & verify:** Apply a concrete checklist or test as you go rather than waiting until the end.\n` +
+        `4. **Refine:** Review what worked, trim friction, and iterate.\n\n` +
+        `*Share your current starting point or constraints and I'll tailor these steps specifically to you.*`
+      );
+    }
+
+    // 6. General analytical response for any open-ended prompt (never a dead-end error)
+    const keywords = tokenizeRaw(raw).slice(0, 5);
+    const topicLabel = keywords.length ? keywords.join(', ') : raw.slice(0, 60);
+    return (
+      `### Thinking Through: *${raw.slice(0, 90)}${raw.length > 90 ? '…' : ''}*\n\n` +
+      `Looking at **${topicLabel}**, here is a structured way to approach it:\n\n` +
+      `- **Core angle:** Identify the single biggest factor or bottleneck driving the outcome.\n` +
+      `- **Trade-offs to weigh:** Balance quality/accuracy against speed, cost, and simplicity.\n` +
+      `- **Next concrete step:** Narrow down what you need most—a **comparison**, a **step-by-step plan**, **code/data analysis**, or **live web facts**` +
+      `${internetEnabled ? '.' : ' (check **🌐 Internet** for live web search or enable **Desktop WebGPU** in Settings for full neural reasoning).'}`
+    );
   }
 
   // -------------------- Independent PrismBot Stream Runner --------------------
@@ -3468,21 +3974,7 @@
     }
 
     if (sections.length === 0) {
-      if (/^(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening))\b/i.test(userText)) {
-        sections.push(
-          "Hey! I'm **PrismBot 2.0** — your independent built-in AI model (no API key needed).\n\n" +
-            '- **Math & Logic**: Solve equations (`solve 2x + 5 = 17`), percentages (`15% off $80`), unit conversions, dates, and stats.\n' +
-            '- **Files & Code**: Attach CSV, JSON, code, logs, PDF, DOCX, XLSX, or images for deep local analysis.\n' +
-            '- **Web & Memory**: Check **🌐 Internet** for live search/navigation, or teach me with `remember that ...`.'
-        );
-      } else {
-        sections.push(
-          `### PrismBot 2.0\n\n` +
-            `I couldn't find an exact built-in match for **“${userText.slice(0, 140)}”**.\n\n` +
-            '- Check **🌐 Internet** so I can search the live web and read sources for you.\n' +
-            '- Or attach a file (code, CSV, JSON, PDF, text), ask a math/unit/date question, or request a coding or concept explanation.'
-        );
-      }
+      sections.push(synthesizeGeneralAnswer(userText, history, prefs, sessionFacts, internetEnabled, logThought));
     }
 
     await streamBuiltInText(sections.join('\n\n'));
