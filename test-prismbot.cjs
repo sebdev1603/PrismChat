@@ -2438,5 +2438,63 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(lateUnloaded, true);
   await PBI.unload();
 
+  // 94. Low-Resource Capability Selection: Constrained Storage & Unavailable GPU
+  const constrainedStorageCaps = await PBI.detectDeviceCapabilities({
+    hasWasm: true,
+    navigator: {
+      deviceMemory: 8,
+      hardwareConcurrency: 8,
+      storage: { estimate: async () => ({ quota: 1024 * 1024 * 1024, usage: 724 * 1024 * 1024 }) }, // 300 MB free
+      gpu: {
+        requestAdapter: async () => ({
+          features: new Set(['shader-f16']),
+          limits: { maxStorageBufferBindingSize: 512 * 1024 * 1024 },
+        }),
+      },
+    },
+  });
+  assert.equal(constrainedStorageCaps.availableStorageMB, 300);
+  const constrainedModel = PBI.selectBestModel(constrainedStorageCaps, { preferredModel: 'auto', allowWasm: true });
+  assert.equal(constrainedModel.id, 'onnx-community/SmolLM2-360M-Instruct');
+
+  const noGpuLowRamCaps = await PBI.detectDeviceCapabilities({
+    hasWasm: true,
+    navigator: {
+      deviceMemory: 1,
+      hardwareConcurrency: 2,
+      storage: { estimate: async () => ({ quota: 1024 * 1024 * 1024, usage: 424 * 1024 * 1024 }) }, // 600 MB free
+    },
+  });
+  assert.equal(noGpuLowRamCaps.hasWebGpu, false);
+  assert.equal(noGpuLowRamCaps.tier, 'wasm-lite');
+  assert.equal(PBI.selectBestModel(noGpuLowRamCaps).id, 'onnx-community/SmolLM2-360M-Instruct');
+
+  // 95. Memory Pressure OOM Recovery & Full Resource Cleanup
+  let oomUnloadCount = 0;
+  const oomRecovery = await PBI.runAdaptiveInference({
+    messages: [{ role: 'user', content: 'Say ok' }],
+    capabilities: mobileWebGpuCaps,
+    preferredModel: 'auto',
+    loaders: {
+      importWebLlm: async () => ({
+        CreateMLCEngine: async () => {
+          throw new Error('Out of device memory');
+        },
+      }),
+      importTransformers: async () => ({
+        pipeline: async () => {
+          const fn = async () => [{ generated_text: [{ role: 'assistant', content: 'ok' }] }];
+          fn.dispose = async () => { oomUnloadCount++; };
+          return fn;
+        },
+      }),
+    },
+  });
+  assert.equal(oomRecovery.ok, true);
+  assert.equal(oomRecovery.backend, 'wasm');
+  await PBI.unload();
+  assert.equal(oomUnloadCount, 1);
+  assert.equal(PBI.getStatus().loaded, false);
+
   console.log('All PrismBot 2.0 tests passed!');
 })();

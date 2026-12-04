@@ -474,7 +474,7 @@
     loadState.promise = (async () => {
       const webllm = loaders?.importWebLlm
         ? await loaders.importWebLlm()
-        : await import('https://esm.run/@mlc-ai/web-llm');
+        : await import('https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.80/lib/index.js');
 
       if (loadState.waiters <= 0) return null;
 
