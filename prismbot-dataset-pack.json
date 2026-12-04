@@ -1,0 +1,410 @@
+[
+  {
+    "q": "How do black holes form?",
+    "thought": "1. Massive stars (>20 solar masses) burn nuclear fuel until iron forms in the core. 2. Iron fusion absorbs energy instead of releasing it, causing core collapse under gravity. 3. Outer layers explode as a supernova while the core crushes past the Tolman-Oppenheimer-Volkoff limit into a singularity.",
+    "a": "Black holes usually form when a massive star (roughly 20+ times the Sun's mass) runs out of nuclear fuel. Without outward fusion pressure to balance gravity, the core collapses inward in milliseconds, triggering a supernova explosion and compressing the remaining core into a point of extreme density where even light cannot escape.",
+    "tags": ["space", "astronomy", "black hole", "physics"]
+  },
+  {
+    "q": "What is quantum entanglement?",
+    "thought": "Two or more quantum particles share a single joint wavefunction so measuring one immediately determines the state of the other, though no faster-than-light information can be transmitted.",
+    "a": "Quantum entanglement is a phenomenon where two or more particles become linked so their quantum states cannot be described independently. Measuring a property (like spin) of one particle instantly determines the corresponding property of its partner, no matter how far apart they are—though it cannot be used to send faster-than-light messages.",
+    "tags": ["quantum", "physics", "science"]
+  },
+  {
+    "q": "How does gravity work according to Einstein?",
+    "thought": "Newton modeled gravity as a force; Einstein's General Relativity describes gravity as the curvature of 4D spacetime caused by mass and energy.",
+    "a": "In Einstein's General Relativity, gravity isn't an invisible pulling force—it's the curvature of spacetime caused by mass and energy. Massive objects like the Sun warp the fabric of spacetime around them, and planets follow the straightest possible paths (geodesics) through that curved space.",
+    "tags": ["gravity", "relativity", "einstein", "physics"]
+  },
+  {
+    "q": "What is the difference between DNA and RNA?",
+    "thought": "Compare structure (double vs single helix), sugar (deoxyribose vs ribose), bases (T vs U), and biological role (long-term storage vs protein synthesis).",
+    "a": "**DNA** is a double-stranded molecule using deoxyribose sugar and the bases A, T, C, G to store long-term genetic instructions. **RNA** is typically single-stranded, uses ribose sugar, replaces thymine (T) with uracil (U), and acts as the working messenger (`mRNA`) and builder (`tRNA`/`rRNA`) that turns DNA code into proteins.",
+    "tags": ["biology", "dna", "rna", "genetics"]
+  },
+  {
+    "q": "How does evolution by natural selection work?",
+    "thought": "Variation exists in a population -> traits are heritable -> individuals with advantageous traits survive and reproduce more -> allele frequencies shift over generations.",
+    "a": "Natural selection works through three steps: **1) Variation** (individuals in a population have slightly different traits from mutations and recombination), **2) Selection** (traits that help survival or reproduction in a given environment give individuals more offspring), and **3) Inheritance** (those helpful traits pass to the next generation, gradually adapting the species).",
+    "tags": ["evolution", "biology", "darwin"]
+  },
+  {
+    "q": "How does the greenhouse effect work?",
+    "thought": "Shortwave solar radiation passes through atmosphere -> Earth warms and emits infrared -> greenhouse gases (CO2, CH4, H2O) absorb and re-radiate IR.",
+    "a": "Sunlight passes through Earth's atmosphere and warms the surface. The surface then radiates heat back upward as infrared light. Greenhouse gases (`CO₂`, methane, water vapor) absorb that outgoing infrared heat and re-radiate it in all directions, keeping Earth warm—and increasing those gases traps extra heat.",
+    "tags": ["climate", "greenhouse", "environment", "science"]
+  },
+  {
+    "q": "How do vaccines work?",
+    "thought": "Vaccines introduce a harmless antigen or mRNA blueprint -> immune system produces antibodies and memory B/T cells -> rapid response upon real exposure.",
+    "a": "Vaccines train your immune system safely before you encounter a real pathogen. They introduce a weakened/inactive piece of a germ (or `mRNA` instructions to make a harmless surface protein), prompting your body to build **antibodies** and **memory cells** that recognize and neutralize the real threat rapidly.",
+    "tags": ["vaccines", "immune", "medicine", "biology"]
+  },
+  {
+    "q": "What is the speed of light?",
+    "thought": "Exact SI definition: 299,792,458 meters per second in vacuum.",
+    "a": "The speed of light in a vacuum is exactly **299,792,458 meters per second** (about **186,282 miles per second** or **300,000 km/s**). At that speed, light travels from the Sun to Earth in ~8 minutes and 20 seconds.",
+    "tags": ["light", "physics", "speed", "constants"]
+  },
+  {
+    "q": "What are atoms made of?",
+    "thought": "Nucleus (protons + neutrons) surrounded by electron cloud.",
+    "a": "An atom consists of a tiny, dense **nucleus** at the center—made of positively charged **protons** and neutral **neutrons**—surrounded by a cloud of negatively charged **electrons**. The number of protons defines which element the atom is.",
+    "tags": ["atoms", "chemistry", "physics", "matter"]
+  },
+  {
+    "q": "Why is the ocean salty?",
+    "thought": "Rain is slightly acidic -> erodes rocks on land -> rivers carry dissolved sodium and chloride ions to oceans -> water evaporates, leaving salt behind.",
+    "a": "Slightly acidic rainwater erodes rocks on land, releasing mineral ions (mainly sodium and chloride). Rivers carry these dissolved salts into the ocean. When ocean water evaporates into clouds, the salt stays behind, concentrating over millions of years.",
+    "tags": ["ocean", "salt", "earth", "science"]
+  },
+  {
+    "q": "How do airplanes fly?",
+    "thought": "Engines provide thrust; wings deflect air downward (Newton's 3rd law) and create lower pressure above the wing (Bernoulli), generating lift > weight.",
+    "a": "Airplanes fly by balancing four forces: **Thrust** (engines push forward), **Drag** (air resistance), **Weight** (gravity), and **Lift**. Wing shape and angle of attack deflect oncoming air downward and create lower air pressure above the wing than below it, lifting the plane.",
+    "tags": ["airplanes", "flight", "physics", "aerodynamics"]
+  },
+  {
+    "q": "What causes lightning and thunder?",
+    "thought": "Ice/water collisions in storm clouds separate charges -> dielectric breakdown of air = lightning -> rapid superheating expands air = thunder.",
+    "a": "Inside storm clouds, colliding ice and water particles separate positive and negative electric charges. When the voltage difference becomes huge, a giant electrical spark (**lightning**) discharges through the air, superheating it to ~30,000°C. That sudden expansion creates the shockwave we hear as **thunder**.",
+    "tags": ["lightning", "thunder", "weather", "physics"]
+  },
+  {
+    "q": "What are the planets in our solar system in order?",
+    "thought": "List the 8 IAU planets from the Sun outward.",
+    "a": "From closest to the Sun outward, the 8 planets are: **Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, and Neptune**.",
+    "tags": ["planets", "solar system", "space"]
+  },
+  {
+    "q": "What is the boiling and freezing point of water?",
+    "thought": "At standard 1 atm sea-level pressure: 0°C/32°F freezing, 100°C/212°F boiling.",
+    "a": "At standard sea-level atmospheric pressure: water **freezes at 0°C (32°F)** and **boils at 100°C (212°F)**.",
+    "tags": ["water", "temperature", "chemistry"]
+  },
+  {
+    "q": "How does the human heart work?",
+    "thought": "Four-chambered pump: right side pumps deoxygenated blood to lungs; left side pumps oxygenated blood to body.",
+    "a": "The heart is a four-chambered muscular pump. Its **right side** receives oxygen-poor blood from the body and pumps it to the lungs to pick up oxygen. Its **left side** receives that oxygen-rich blood and pumps it out through the aorta to the rest of the body.",
+    "tags": ["heart", "biology", "anatomy", "health"]
+  },
+  {
+    "q": "What is the capital of Japan?",
+    "thought": "Capital of Japan is Tokyo.",
+    "a": "The capital of Japan is **Tokyo**.",
+    "tags": ["geography", "japan", "capital"]
+  },
+  {
+    "q": "What is the capital of France?",
+    "thought": "Capital of France is Paris.",
+    "a": "The capital of France is **Paris**.",
+    "tags": ["geography", "france", "capital"]
+  },
+  {
+    "q": "What is the capital of the United Kingdom?",
+    "thought": "Capital of the UK is London.",
+    "a": "The capital of the United Kingdom is **London**.",
+    "tags": ["geography", "uk", "london", "capital"]
+  },
+  {
+    "q": "What is the capital of Germany?",
+    "thought": "Capital of Germany is Berlin.",
+    "a": "The capital of Germany is **Berlin**.",
+    "tags": ["geography", "germany", "capital"]
+  },
+  {
+    "q": "What is the capital of Canada?",
+    "thought": "Common misconception is Toronto; actual capital is Ottawa.",
+    "a": "The capital of Canada is **Ottawa** (not Toronto).",
+    "tags": ["geography", "canada", "capital"]
+  },
+  {
+    "q": "What is the capital of Australia?",
+    "thought": "Common misconception is Sydney/Melbourne; actual capital is Canberra.",
+    "a": "The capital of Australia is **Canberra** (chosen as a compromise between Sydney and Melbourne).",
+    "tags": ["geography", "australia", "capital"]
+  },
+  {
+    "q": "What is the capital of Brazil?",
+    "thought": "Capital of Brazil is Brasília.",
+    "a": "The capital of Brazil is **Brasília**.",
+    "tags": ["geography", "brazil", "capital"]
+  },
+  {
+    "q": "What is the capital of India?",
+    "thought": "Capital of India is New Delhi.",
+    "a": "The capital of India is **New Delhi**.",
+    "tags": ["geography", "india", "capital"]
+  },
+  {
+    "q": "What is the capital of South Korea?",
+    "thought": "Capital of South Korea is Seoul.",
+    "a": "The capital of South Korea is **Seoul**.",
+    "tags": ["geography", "korea", "capital"]
+  },
+  {
+    "q": "What are the seven continents?",
+    "thought": "List all 7 continents.",
+    "a": "The seven continents are **Asia, Africa, North America, South America, Antarctica, Europe, and Australia (Oceania)**.",
+    "tags": ["geography", "continents", "world"]
+  },
+  {
+    "q": "What is the tallest mountain on Earth?",
+    "thought": "Mount Everest above sea level (8,848.86m); Mauna Kea base-to-peak.",
+    "a": "**Mount Everest** is the highest mountain above sea level at **8,848.86 meters (29,031.7 ft)**. (Measured from its underwater base on the ocean floor, Hawaii's **Mauna Kea** is taller at ~10,210 m.)",
+    "tags": ["geography", "everest", "mountain"]
+  },
+  {
+    "q": "What is the longest river in the world?",
+    "thought": "Nile (~6,650 km) and Amazon (~6,400 km, largest by water volume).",
+    "a": "The **Nile River** (~6,650 km) is traditionally recognized as the longest river in the world, while the **Amazon River** (~6,400 km) is the largest by water volume.",
+    "tags": ["geography", "river", "nile", "amazon"]
+  },
+  {
+    "q": "What causes inflation?",
+    "thought": "Three main drivers: demand-pull (too much spending), cost-push (higher input/energy/wage costs), and monetary expansion/inflation expectations.",
+    "a": "Inflation is a broad rise in prices (meaning each unit of currency buys less). It is usually driven by:\n- **Demand-pull:** Strong consumer/government demand outpaces available supply.\n- **Cost-push:** Higher energy, raw material, shipping, or labor costs get passed to buyers.\n- **Money supply & expectations:** Rapidly expanding credit/money or businesses raising prices expecting future costs to rise.",
+    "tags": ["economics", "inflation", "finance", "money"]
+  },
+  {
+    "q": "What is GDP (Gross Domestic Product)?",
+    "thought": "Total market value of all final goods and services produced within a country's borders in a given period: C + I + G + (X - M).",
+    "a": "**GDP (Gross Domestic Product)** is the total monetary value of all finished goods and services produced within a country's borders in a specific period (usually a quarter or year). It is calculated as `GDP = Consumption + Investment + Government Spending + (Exports − Imports)`.",
+    "tags": ["economics", "gdp", "macroeconomics"]
+  },
+  {
+    "q": "How does supply and demand work?",
+    "thought": "Higher price reduces quantity demanded and increases quantity supplied; market equilibrium occurs where supply equals demand.",
+    "a": "**Supply** is how much of a good producers are willing to sell at each price; **Demand** is how much buyers want at each price. When demand exceeds supply (a shortage), prices tend to rise until fewer buyers want it or more sellers enter. When supply exceeds demand (a surplus), prices fall until they balance at **equilibrium**.",
+    "tags": ["economics", "supply", "demand", "markets"]
+  },
+  {
+    "q": "What is the difference between an ETF and an index fund?",
+    "thought": "Both track an index passively; ETFs trade intraday on exchanges like stocks, whereas mutual index funds price once per day after market close.",
+    "a": "Both **ETFs** and **index mutual funds** typically track a market index (like the S&P 500) with low fees. The main differences:\n- **ETFs** trade throughout the day on a stock exchange at live market prices and usually have no minimum investment beyond 1 share (or fractional share).\n- **Index mutual funds** price once per day after market close and often allow automatic dollar-amount investing.",
+    "tags": ["investing", "etf", "index fund", "finance"]
+  },
+  {
+    "q": "What is the 50/30/20 budget rule?",
+    "thought": "Allocate after-tax income: 50% needs, 30% wants, 20% savings/debt payoff.",
+    "a": "The **50/30/20 rule** is a simple after-tax budgeting framework:\n- **50% Needs:** Housing, utilities, groceries, minimum debt payments, healthcare.\n- **30% Wants:** Dining out, travel, hobbies, subscriptions.\n- **20% Savings & Debt:** Emergency fund, retirement/investments, extra debt payoff.",
+    "tags": ["budget", "finance", "money", "saving"]
+  },
+  {
+    "q": "How big should an emergency fund be?",
+    "thought": "Standard rule: 3 to 6 months of essential living expenses in a liquid high-yield savings account.",
+    "a": "A standard emergency fund covers **3 to 6 months of essential living expenses** (rent/mortgage, food, utilities, insurance) kept in a safe, easily accessible high-yield savings account. Lean toward 6+ months if your income is variable or you support dependents.",
+    "tags": ["emergency fund", "finance", "saving"]
+  },
+  {
+    "q": "What factors affect a credit score?",
+    "thought": "FICO weights: 35% payment history, 30% credit utilization, 15% length of history, 10% credit mix, 10% new inquiries.",
+    "a": "In standard FICO scoring, five factors drive your credit score:\n1. **Payment history (35%)** — Paying on time every month.\n2. **Credit utilization (30%)** — Keeping card balances low (ideally under 10–30% of your limit).\n3. **Length of credit history (15%)** — Age of oldest and average accounts.\n4. **Credit mix (10%)** — Variety of revolving (cards) and installment (loans) accounts.\n5. **New credit inquiries (10%)** — Avoiding too many applications at once.",
+    "tags": ["credit score", "finance", "fico"]
+  },
+  {
+    "q": "What is the difference between APR and APY?",
+    "thought": "APR is simple annual rate without compounding; APY includes compound interest.",
+    "a": "**APR (Annual Percentage Rate)** is the simple yearly interest rate *without* compounding (commonly shown on loans and credit cards). **APY (Annual Percentage Yield)** includes the effect of **compound interest** over the year (commonly shown on savings accounts and CDs), so APY is higher than APR whenever interest compounds more than once a year.",
+    "tags": ["apr", "apy", "interest", "finance"]
+  },
+  {
+    "q": "What is a recession?",
+    "thought": "Broad, significant decline in economic activity lasting more than a few months (often approximated as 2 consecutive quarters of negative GDP growth).",
+    "a": "A **recession** is a broad, sustained decline in economic activity across an economy—visible in falling GDP, rising unemployment, lower consumer spending, and reduced industrial output—typically lasting more than a few months.",
+    "tags": ["recession", "economics", "gdp"]
+  },
+  {
+    "q": "What is Bayes' theorem?",
+    "thought": "P(A|B) = P(B|A) * P(A) / P(B). Updates prior belief with likelihood of new evidence.",
+    "a": "**Bayes' theorem** calculates how to update the probability of a hypothesis `A` after seeing new evidence `B`:\n\n`P(A | B) = [P(B | A) × P(A)] / P(B)`\n\nIn plain English: **Posterior belief = (Likelihood of evidence × Prior probability) / Total probability of evidence**. It prevents ignoring base rates (e.g., why a 99% accurate medical test for a rare disease can still have many false positives).",
+    "tags": ["bayes", "probability", "statistics", "math"]
+  },
+  {
+    "q": "What is the difference between correlation and causation?",
+    "thought": "Correlation means two variables move together; causation means changing X directly produces a change in Y. Confounders or reverse causality can create correlation without causation.",
+    "a": "**Correlation** means two variables move together (e.g., ice cream sales and sunburns both rise in summer). **Causation** means one directly causes the other. Correlation does not prove causation because a hidden third factor (like hot weather) or reverse causality may be responsible.",
+    "tags": ["correlation", "causation", "statistics", "logic"]
+  },
+  {
+    "q": "What is standard deviation?",
+    "thought": "Square root of variance; measures average spread of data points around the mean in original units.",
+    "a": "**Standard deviation** measures how spread out numbers are from their average (mean). A **low** standard deviation means values cluster tightly near the mean; a **high** standard deviation means values are widely spread out. In a normal distribution, ~68% of data falls within ±1 standard deviation of the mean.",
+    "tags": ["standard deviation", "statistics", "math"]
+  },
+  {
+    "q": "What is a p-value in statistics?",
+    "thought": "Probability of observing data at least as extreme as the sample result, assuming the null hypothesis is true. Not the probability that the null hypothesis is true.",
+    "a": "A **p-value** is the probability of getting results at least as extreme as what you observed, **assuming the null hypothesis (no real effect) is true**. A small p-value (commonly `< 0.05`) suggests the result would be unlikely by pure chance alone—though it is *not* the probability that the hypothesis is false.",
+    "tags": ["p-value", "statistics", "hypothesis"]
+  },
+  {
+    "q": "What is the Pythagorean theorem?",
+    "thought": "For a right triangle with legs a, b and hypotenuse c: a^2 + b^2 = c^2.",
+    "a": "In any right-angled triangle, the square of the hypotenuse `c` (the longest side opposite the right angle) equals the sum of the squares of the other two sides: **`a² + b² = c²`**.",
+    "tags": ["pythagorean", "geometry", "math"]
+  },
+  {
+    "q": "What is a logarithm?",
+    "thought": "Inverse of exponentiation: log_b(x) = y means b^y = x.",
+    "a": "A **logarithm** is the inverse of an exponent—it asks *\"what power must I raise the base to in order to get this number?\"* For example, `log₁₀(1000) = 3` because `10³ = 1000`, and `log₂(8) = 3` because `2³ = 8`.",
+    "tags": ["logarithm", "math", "algebra"]
+  },
+  {
+    "q": "What is the difference between a derivative and an integral?",
+    "thought": "Derivative = instantaneous rate of change (slope); Integral = accumulated area under a curve; Fundamental Theorem of Calculus links them as inverses.",
+    "a": "In calculus, a **derivative** measures the **instantaneous rate of change** (the slope of a curve at a point, like speed from distance). An **integral** measures **accumulation** (the area under a curve, like total distance from speed). They are inverse operations.",
+    "tags": ["calculus", "derivative", "integral", "math"]
+  },
+  {
+    "q": "How do large language models (LLMs) work?",
+    "thought": "Tokenize text -> transformer self-attention layers -> predict next token probability distribution -> sample/decode.",
+    "a": "Large Language Models break text into sub-word **tokens**, convert them into numerical vectors, and pass them through **Transformer** layers using **self-attention** to weigh how every word relates to every other word in context. Trained on massive text corpora, they predict the most likely next token step by step—then get aligned with instruction tuning and RLHF to be helpful and accurate.",
+    "tags": ["llm", "ai", "chatgpt", "transformer"]
+  },
+  {
+    "q": "What is the difference between fine-tuning and RAG?",
+    "thought": "RAG retrieves fresh external facts at query time; fine-tuning adjusts model weights for style, format, or domain behavior.",
+    "a": "Use **RAG (Retrieval-Augmented Generation)** when you need **up-to-date, verifiable facts** from your own documents or databases without retraining. Use **fine-tuning** when you want to teach the model a specific **tone, output format, or specialized reasoning style**. Often, combining both works best.",
+    "tags": ["rag", "fine-tuning", "ai", "llm"]
+  },
+  {
+    "q": "How does a VPN work?",
+    "thought": "Creates an encrypted tunnel from device to VPN server, masking IP address and protecting traffic on untrusted networks.",
+    "a": "A **VPN (Virtual Private Network)** creates an encrypted tunnel between your device and a VPN server. Your internet traffic travels through that tunnel so local Wi-Fi snoops or your ISP cannot read its contents, and websites see the VPN server's IP address instead of yours.",
+    "tags": ["vpn", "security", "networking", "privacy"]
+  },
+  {
+    "q": "What is two-factor authentication (2FA) and why does it matter?",
+    "thought": "Combines something you know (password) with something you have (authenticator app/security key) or are (biometric).",
+    "a": "**Two-Factor Authentication (2FA)** requires two independent proofs of identity: typically **something you know** (your password) plus **something you have** (an authenticator app code or hardware security key). Even if your password leaks, attackers still cannot log in without the second factor.",
+    "tags": ["2fa", "security", "authentication"]
+  },
+  {
+    "q": "How do you spot a phishing email?",
+    "thought": "Check sender domain spoofing, artificial urgency, mismatched links on hover, unexpected attachments, and generic greetings.",
+    "a": "Watch for five classic phishing red flags:\n1. **Lookalike sender domain** (e.g., `support@paypa1-security.com`).\n2. **Artificial urgency or fear** (\"Account suspended in 24 hours!\").\n3. **Mismatched link URLs** when hovering over buttons.\n4. **Unexpected attachments** (`.zip`, `.html`, macro-enabled Office files).\n5. **Requests for passwords, 2FA codes, or wire transfers**.",
+    "tags": ["phishing", "security", "email"]
+  },
+  {
+    "q": "What is an API?",
+    "thought": "Application Programming Interface: a defined contract allowing two software systems to communicate.",
+    "a": "An **API (Application Programming Interface)** is a structured contract that lets two software programs talk to each other. Just like a restaurant menu lists what you can order without needing to know how the kitchen works, an API defines the requests a service accepts and the responses it returns.",
+    "tags": ["api", "software", "programming"]
+  },
+  {
+    "q": "What is cloud computing (IaaS vs PaaS vs SaaS)?",
+    "thought": "IaaS = raw VMs/networking (AWS EC2); PaaS = managed app runtime (Render/Vercel); SaaS = ready-to-use software (Gmail).",
+    "a": "Cloud computing rents computing resources over the internet instead of buying physical servers:\n- **IaaS (Infrastructure):** Rent raw servers/storage (e.g., AWS EC2).\n- **PaaS (Platform):** Push your code and the platform handles OS/scaling (e.g., Render, Vercel).\n- **SaaS (Software):** Ready-to-use apps in the browser (e.g., Gmail, Slack).",
+    "tags": ["cloud", "saas", "paas", "iaas", "tech"]
+  },
+  {
+    "q": "What is the difference between a Docker container and a virtual machine?",
+    "thought": "VMs virtualize full guest OS + kernel via hypervisor; containers share the host OS kernel and isolate processes/filesystems.",
+    "a": "A **Virtual Machine (VM)** emulates an entire computer including its own full guest OS and kernel, making it heavier (GBs, minutes to boot). A **Docker container** shares the host OS kernel and isolates just the app and its dependencies, making it lightweight (MBs, starts in seconds).",
+    "tags": ["docker", "vm", "containers", "devops"]
+  },
+  {
+    "q": "How do SQL JOINs work (INNER vs LEFT)?",
+    "thought": "INNER JOIN keeps only matching rows in both tables; LEFT JOIN keeps all left rows + matching right rows (NULL if none).",
+    "a": "- **`INNER JOIN`**: Returns only rows that have a match in **both** tables.\n- **`LEFT JOIN`**: Returns **all** rows from the left table, plus matching rows from the right table (or `NULL` where there's no match).\n- **`FULL OUTER JOIN`**: Keeps all rows from both tables.",
+    "tags": ["sql", "join", "database"]
+  },
+  {
+    "q": "How do you cook fluffy white rice?",
+    "thought": "Rinse starch -> 1:1.5 or 1:2 water ratio -> bring to boil -> cover and simmer low 15 min -> rest covered 10 min -> fluff.",
+    "a": "1. **Rinse** 1 cup of white rice in cold water until mostly clear (removes excess surface starch).\n2. **Ratio:** Add `1.5` cups water (for jasmine/basmati) or `2` cups (for standard long-grain) + a pinch of salt.\n3. **Simmer:** Bring to a boil, stir once, cover tightly, and simmer on **lowest heat for 15 minutes**.\n4. **Rest:** Turn off heat and let it steam covered for **10 minutes**, then fluff with a fork.",
+    "tags": ["cooking", "rice", "recipe", "kitchen"]
+  },
+  {
+    "q": "How do you make great scrambled eggs?",
+    "thought": "Whisk thoroughly with pinch of salt -> medium-low heat with butter -> stir/fold slowly -> remove slightly before fully dry (carryover heat).",
+    "a": "1. Whisk eggs thoroughly with a pinch of salt until uniform.\n2. Melt butter in a nonstick pan over **medium-low heat**.\n3. Pour eggs in and gently push/fold with a spatula as curds form.\n4. **Take off the heat while still slightly glossy**—residual heat finishes cooking them so they stay tender instead of rubbery.",
+    "tags": ["cooking", "eggs", "breakfast"]
+  },
+  {
+    "q": "How can I sleep better at night?",
+    "thought": "Consistent wake time, morning sunlight, cool/dark room, caffeine cutoff 8-10h before bed, limit screens before sleep.",
+    "a": "Evidence-backed habits for deeper sleep:\n- **Fixed wake time:** Wake up at the same time daily (even weekends) to anchor your circadian rhythm.\n- **Morning light, dim evenings:** Get 10–15 min of outdoor light in the morning; dim bright screens 60 min before bed.\n- **Cool, dark room:** Aim for ~18–20°C (65–68°F).\n- **Caffeine & alcohol cutoff:** Avoid caffeine 8–10 hours before bed and heavy meals/alcohol right before sleep.",
+    "tags": ["sleep", "health", "habits"]
+  },
+  {
+    "q": "How much water should I drink a day?",
+    "thought": "Baseline ~2.7L–3.7L total fluids including food; practical signal is pale-yellow urine and thirst.",
+    "a": "General guidelines suggest roughly **2.7 L (11 cups) for women** and **3.7 L (15 cups) for men** of *total* daily fluids (including water in food, coffee, and tea). Practically, drink when thirsty, increase intake during exercise or heat, and aim for pale-yellow urine.",
+    "tags": ["water", "hydration", "health"]
+  },
+  {
+    "q": "How does the STAR interview method work?",
+    "thought": "Situation, Task, Action, Result — keep S/T brief (20%), Action specific to 'I' (60%), Result quantified (20%).",
+    "a": "The **STAR** framework structures behavioral interview answers clearly:\n- **S — Situation (10%):** Brief context (when/where).\n- **T — Task (10%):** What goal or problem you owned.\n- **A — Action (60%):** The specific steps **you** took (use \"I\", not \"we\").\n- **R — Result (20%):** Measurable outcome (metrics, time saved, lessons learned).",
+    "tags": ["interview", "star", "career", "job"]
+  },
+  {
+    "q": "How do I negotiate a job offer salary?",
+    "thought": "Express enthusiasm first -> anchor with market data/competing value -> ask for total comp range -> stay collaborative and get it in writing.",
+    "a": "1. **Wait until you have the written offer** and express genuine enthusiasm for the role.\n2. **Research market bands** (Levels.fyi, Glassdoor, local ranges) before naming a number.\n3. **Use a collaborative script:** *\"I'm really excited about the team. Based on my experience in [X] and market data for this role, is there flexibility to move base salary toward [$Target]?\"*\n4. **Negotiate total comp:** If base is capped, ask about sign-on bonus, equity, or an earlier performance review.",
+    "tags": ["salary", "negotiation", "career", "job"]
+  },
+  {
+    "q": "What are the most effective study techniques?",
+    "thought": "Active recall + spaced repetition beat passive rereading/highlighting by a wide margin.",
+    "a": "Cognitive science consistently shows two techniques outperform rereading and highlighting:\n- **Active Recall:** Close the book and test yourself from memory (flashcards, practice problems, teaching the concept aloud).\n- **Spaced Repetition:** Review material at expanding intervals (Day 1 → Day 3 → Day 7 → Day 21) right before you're about to forget it.",
+    "tags": ["study", "learning", "memory", "productivity"]
+  },
+  {
+    "q": "How do I stop procrastinating?",
+    "thought": "Procrastination is emotional friction, not laziness. Shrink the first step (2-minute rule), remove distractions, and timebox.",
+    "a": "Procrastination usually comes from overwhelm or perfectionism rather than laziness:\n- **2-Minute Rule:** Shrink the task until starting feels effortless (e.g., *\"open the doc and write 3 bullet points\"*).\n- **Lower the bar on V1:** Give yourself permission to write a messy first draft.\n- **Timebox 15–25 min:** Commit to working just one short timer without checking your phone.",
+    "tags": ["procrastination", "productivity", "focus", "habits"]
+  },
+  {
+    "q": "How do I write a good resume?",
+    "thought": "1 page (unless senior), strong action verbs + quantified impact (X by Y% using Z), tailored to job keywords, clean ATS-friendly layout.",
+    "a": "A high-converting resume focuses on **impact over job duties**:\n- Use the formula: **`Action Verb + What You Built/Did + Quantified Result`** (e.g., *\"Cut API p95 latency by 42% by adding Redis caching\"*).\n- Keep formatting clean and single-column for ATS scanners.\n- Tailor your top bullets to mirror the key skills in the job description.",
+    "tags": ["resume", "cv", "career", "job"]
+  },
+  {
+    "q": "How does blockchain work?",
+    "thought": "Append-only distributed ledger where transactions are grouped into blocks linked by cryptographic hashes and agreed via consensus.",
+    "a": "A **blockchain** is a shared, append-only ledger replicated across many computers. Transactions are bundled into **blocks**, each containing a cryptographic hash of the previous block—making past records tamper-evident. Nodes agree on the valid state using a consensus mechanism (like Proof of Stake or Proof of Work).",
+    "tags": ["blockchain", "crypto", "tech"]
+  },
+  {
+    "q": "What is the Eisenhower Matrix for prioritizing tasks?",
+    "thought": "2x2 grid: Urgent vs Important -> Do, Schedule, Delegate, Delete.",
+    "a": "The **Eisenhower Matrix** sorts tasks into four quadrants:\n1. **Urgent + Important → Do Now** (crises, real deadlines).\n2. **Not Urgent + Important → Schedule** (deep work, learning, health, strategy).\n3. **Urgent + Not Important → Delegate** (interruptions, routine requests).\n4. **Neither → Drop** (busywork, time-wasters).",
+    "tags": ["productivity", "eisenhower", "prioritize", "time management"]
+  },
+  {
+    "q": "What is the difference between HTTP and HTTPS?",
+    "thought": "HTTP is plaintext; HTTPS wraps HTTP in TLS encryption + certificate verification.",
+    "a": "**HTTP** sends web data in plaintext, meaning anyone on the network can read or alter it. **HTTPS** encrypts the connection using **TLS** and verifies the website's identity via a digital certificate, protecting passwords, payments, and privacy.",
+    "tags": ["http", "https", "security", "web"]
+  },
+  {
+    "q": "How do I make a strong cup of pour-over coffee?",
+    "thought": "1:16 coffee-to-water ratio (e.g. 20g coffee to 320g water), medium-fine grind, ~93°C water, 45s bloom, steady pours.",
+    "a": "A reliable **1:16 pour-over recipe**:\n- **Dose:** `20g` medium-fine coffee to `320g` (~320 mL) water just off the boil (`93°C / 200°F`).\n- **Bloom:** Pour `40–50g` water to wet all grounds and wait **45 seconds**.\n- **Pour:** Slowly pour the remaining water in concentric circles over ~2 minutes, targeting a total brew time of **2:45–3:15**.",
+    "tags": ["coffee", "cooking", "recipe"]
+  },
+  {
+    "q": "What is Moore's Law?",
+    "thought": "Gordon Moore's observation that transistor count on integrated circuits doubles roughly every 2 years.",
+    "a": "**Moore's Law** is Gordon Moore's 1965 observation that the number of transistors on a microchip doubles roughly every **two years**, driving exponential gains in computing power and lower cost per transistor—though physical atomic limits have slowed traditional scaling in recent years.",
+    "tags": ["moore", "computing", "hardware", "tech"]
+  },
+  {
+    "q": "What is the difference between RAM and storage (SSD/HDD)?",
+    "thought": "RAM is fast, volatile working memory; SSD/HDD is slower, persistent long-term storage.",
+    "a": "**RAM** is ultra-fast, temporary *working memory* used for active apps and open tabs—it clears when you power off. **Storage (SSD/HDD)** is persistent *long-term memory* that keeps your OS, files, and apps even when powered off.",
+    "tags": ["ram", "ssd", "hardware", "computer"]
+  },
+  {
+    "q": "What causes seasons on Earth?",
+    "thought": "Earth's 23.5° axial tilt—NOT distance from the Sun—changes sunlight angle and day length throughout the orbit.",
+    "a": "Earth's seasons are caused by its **23.5° axial tilt**, *not* its distance from the Sun. When the Northern Hemisphere tilts toward the Sun (June), sunlight hits more directly and days are longer (summer), while the Southern Hemisphere experiences winter—and six months later, it reverses.",
+    "tags": ["seasons", "earth", "space", "science"]
+  }
+]

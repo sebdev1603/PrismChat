@@ -556,7 +556,7 @@ def main():
     elif args.mode == "export-plan":
         print_export_plan(args.base_model, args.output_dir)
     elif args.mode == "distill-pack":
-        run_distill_pack(args.dataset, args.max_samples, args.output)
+        run_distill_pack(args.dataset, args.max_samples, args.output, merge=args.merge)
     elif args.mode == "train":
         run_train(
             args.dataset,

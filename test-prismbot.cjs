@@ -2560,5 +2560,59 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(msg97.text, '');
   assert.equal(msg97.thinkingDone, true);
 
+  // 20. Contextual Web Search Query & Relevance Filtering
+  const ctxQ = PB.buildContextualSearchQuery('Who is its CEO?', [
+    { role: 'user', text: 'Tell me about SpaceX' },
+  ]);
+  assert.match(ctxQ, /spacex/i);
+  assert.match(ctxQ, /ceo/i);
+
+  const origFetchWeb = global.fetch;
+  global.fetch = async (url) => {
+    if (url === '/api/prismbot/search') {
+      return {
+        ok: true,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          ok: true,
+          pageTitle: 'Unrelated Gardening',
+          wikiSummary: 'Gardening is the practice of growing and cultivating plants as part of horticulture.',
+          results: [
+            { title: 'SpaceX Leadership', url: 'https://example.com/spacex', snippet: 'Elon Musk is the CEO of SpaceX.' },
+          ],
+        }),
+      };
+    }
+    return { ok: false, headers: { get: () => 'application/json' }, json: async () => ({}) };
+  };
+  const rWeb = await ask('Who is its CEO?', [{ role: 'user', text: 'Tell me about SpaceX' }], { internet: true });
+  global.fetch = origFetchWeb;
+  assert.ok(!rWeb.assistantMsg.text.includes('horticulture'), 'Unrelated wikiSummary must be filtered out');
+  assert.match(rWeb.assistantMsg.text, /Elon Musk is the CEO of SpaceX/);
+
+  // 21. Real Shipped Dataset Pack (Science, Economics, Geography, Career, Math) & No Hollow Filler
+  const realPack = JSON.parse(require('node:fs').readFileSync('prismbot-dataset-pack.json', 'utf8'));
+  assert.ok(realPack.length >= 60);
+  PB.loadDatasetPack(realPack);
+
+  const rBlackHole = await ask('How do black holes form?');
+  assert.match(rBlackHole.assistantMsg.text, /supernova|massive star/i);
+
+  const rInflation = await ask('What causes inflation?');
+  assert.match(rInflation.assistantMsg.text, /Demand-pull|Cost-push/i);
+
+  const rJapan = await ask('What is the capital of Japan?');
+  assert.match(rJapan.assistantMsg.text, /Tokyo/);
+
+  const rStar = await ask('How does the STAR interview method work?');
+  assert.match(rStar.assistantMsg.text, /Situation/i);
+
+  const rBayes = await ask("What is Bayes' theorem?");
+  assert.match(rBayes.assistantMsg.text, /P\(A \| B\)/);
+
+  const rUnknown = await ask('What is the exact price of Zorgon-99999 crystal?');
+  assert.ok(!rUnknown.assistantMsg.text.includes('Thinking Through:'));
+  assert.ok(!rUnknown.assistantMsg.text.includes('Core angle'));
+
   console.log('All PrismBot 2.0 tests passed!');
 })();
