@@ -32,6 +32,10 @@ global.fetch = async () => ({
   json: async () => ({ fallback: true }),
 });
 
+for (const mod of ['prismbot-router.js', 'prismbot-reasoning.js', 'prismbot-tools.js', 'prismbot-inference.js']) {
+  const modPath = path.join(ROOT_DIR, mod);
+  if (fs.existsSync(modPath)) require(modPath);
+}
 require(PRISMBOT_PATH);
 const PB = global.window.PrismBot;
 
