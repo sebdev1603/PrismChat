@@ -134,19 +134,13 @@ async function ask(text, history = [], opts = {}) {
   const rColor = await ask('Convert color #60A5FA to rgb');
   assert.match(rColor.assistantMsg.text, /rgb\(96, 165, 250\)/);
 
-  // 5. Knowledge Base, Comparisons & Code Synthesis
-  const rHooks = await ask('Explain how React hooks work');
-  assert.match(rHooks.assistantMsg.text, /useState/);
-
-  const rSky = await ask('Why is the sky blue?');
-  assert.match(rSky.assistantMsg.text, /Rayleigh/i);
-
-  const rCmp = await ask('Compare Python vs Rust for backend APIs');
-  assert.match(rCmp.assistantMsg.text, /### Python vs\. Rust \(for backend APIs\)/);
-  assert.match(rCmp.assistantMsg.text, /borrow checker/i);
-
-  const rCode = await ask('Write a Python function to reverse a linked list');
-  assert.match(rCode.assistantMsg.text, /def reverse_list/);
+  // 5. Open-ended queries without an active LLM return honest transparent status (no scripted templates or fake streaming)
+  const tOpenStart = performance.now();
+  const rOpen = await ask('Explain how React hooks work');
+  const tOpenMs = performance.now() - tOpenStart;
+  assert.match(rOpen.assistantMsg.text, /No local or server language model is currently active/i);
+  assert.ok(!rOpen.assistantMsg.text.includes('Thinking Through:'));
+  assert.ok(tOpenMs < 50, `Expected instant tool/status response without fake streaming delay, got ${tOpenMs}ms`);
 
   // 6. File Intelligence (CSV with blank cells, deep JSON, code)
   const csvB64 = Buffer.from('name,score\nAlice,90\nBob,\nCara,80\n', 'utf8').toString('base64');
@@ -164,7 +158,6 @@ async function ask(text, history = [], opts = {}) {
 
   // 7. Navigation notice only for explicit nav when internet is off, and never duplicated
   const rNewsNoNet = await ask('What is the latest on React hooks?', [], { internet: false });
-  assert.match(rNewsNoNet.assistantMsg.text, /React Hooks/);
   assert.ok(!rNewsNoNet.assistantMsg.text.includes('currently unchecked'));
 
   const rExplicitNav = await ask('go to https://example.com', [], { internet: false });
@@ -322,7 +315,7 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(parsedThought, 'step 1 -> step 2');
   assert.equal(parsedText, 'Final answer!');
 
-  // 16. Dataset Pack loader & reasoning exemplar retrieval
+  // 16. Dataset Pack loader (used as optional LLM grounding context, NOT verbatim playback)
   const loadedCount = PB.loadDatasetPack([
     {
       q: 'How do you prove there are infinitely many prime numbers?',
@@ -334,64 +327,24 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(loadedCount, 1);
   assert.equal(PB.getDatasetPackCount(), 1);
 
-  const rDataset = await ask('Prove there are infinitely many prime numbers');
-  assert.match(rDataset.assistantMsg.text, /Euclid/i);
-  assert.match(rDataset.assistantMsg.thought, /p1\.\.pk/);
-
   const rUnrelated = await ask('What is the weather on Mars?');
   assert.ok(!rUnrelated.assistantMsg.text.includes('Euclid'));
   assert.ok(!rUnrelated.assistantMsg.text.includes("couldn't find an exact built-in match"));
+  assert.ok(!rUnrelated.assistantMsg.text.includes('Thinking Through:'));
 
-  // 17. Universal Comparison ("compare X and Y", "which is better X or Y")
-  const rCmpAnd = await ask('compare Python and JavaScript');
-  assert.match(rCmpAnd.assistantMsg.text, /Python vs\. JavaScript/i);
-  assert.match(rCmpAnd.assistantMsg.text, /Dynamic/);
-  assert.ok(!rCmpAnd.assistantMsg.text.includes("couldn't find an exact built-in match"));
+  // 17. Fact Superseding in Session Memory
+  const m1 = await ask('My name is Jordan');
+  const m2 = await ask('Actually my name is Taylor', m1.chat.messages);
+  const m3 = await ask('What is my name?', m2.chat.messages);
+  assert.match(m3.assistantMsg.text, /Taylor/);
+  assert.ok(!m3.assistantMsg.text.includes('Jordan'));
 
-  const rCmpCats = await ask('compare cats and dogs');
-  assert.match(rCmpCats.assistantMsg.text, /Cats vs\. Dogs/i);
-
-  const rCmpBetter = await ask('which is better, React or Vue?');
-  assert.match(rCmpBetter.assistantMsg.text, /React vs\. Vue/i);
-
-  // 18. General-purpose reasoning, pros/cons, how-to, and natural conversation
-  const rProsCons = await ask('what are the pros and cons of remote work?');
-  assert.match(rProsCons.assistantMsg.text, /Key Advantages/i);
-  assert.match(rProsCons.assistantMsg.text, /Trade-offs/i);
-
-  const rHowTo = await ask('how do I prepare for a technical interview?');
-  assert.match(rHowTo.assistantMsg.text, /Clarify the target/i);
-
-  const rHowAreYou = await ask('how are you?');
-  assert.match(rHowAreYou.assistantMsg.text, /Doing great/i);
-
-  const rThanks = await ask('thanks!');
-  assert.match(rThanks.assistantMsg.text, /welcome/i);
-
-  const rMore = await ask('tell me more', rHowTo.chat.messages);
-  assert.match(rMore.assistantMsg.text, /Diving Deeper/i);
-
-  // 19. Famous AI Stress Tests & Everyday Reasoning Benchmarks
+  // 18. Deterministic Algorithmic Logic & Everyday Tools (without hardcoded riddles)
   const rStrawberry = await ask("How many r's are in strawberry?");
   assert.match(rStrawberry.assistantMsg.text, /3 "r"s/i);
 
   const rDecCmp = await ask('Which is bigger: 9.11 or 9.9?');
   assert.match(rDecCmp.assistantMsg.text, /9\.9 is bigger/i);
-
-  const rBatBall = await ask('A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?');
-  assert.match(rBatBall.assistantMsg.text, /\$0\.05/);
-
-  const rLily = await ask('A patch of lily pads doubles in size every day. If it takes 48 days to cover the entire lake, how long does it take to cover half?');
-  assert.match(rLily.assistantMsg.text, /47 days/);
-
-  const rMachines = await ask('If it takes 5 machines 5 minutes to make 5 widgets, how long would it take 100 machines to make 100 widgets?');
-  assert.match(rMachines.assistantMsg.text, /5 minutes/);
-
-  const rRace = await ask('If you overtake the person in 2nd place in a race, what place are you in?');
-  assert.match(rRace.assistantMsg.text, /2nd place/);
-
-  const rFeathers = await ask('Which is heavier: a pound of feathers or a pound of bricks?');
-  assert.match(rFeathers.assistantMsg.text, /exact same/i);
 
   const rTransitive = await ask('Alice is taller than Bob, and Bob is taller than Charlie. Who is the shortest?');
   assert.match(rTransitive.assistantMsg.text, /Charlie is the shortest/i);
@@ -417,11 +370,57 @@ async function ask(text, history = [], opts = {}) {
   const rRoman = await ask('Convert 2026 to Roman numerals');
   assert.match(rRoman.assistantMsg.text, /MMXXVI/);
 
-  const rFizz = await ask('Write FizzBuzz in Python');
-  assert.match(rFizz.assistantMsg.text, /def fizzbuzz/);
+  // 19. Contextual Web Search Query & Relevance Filtering
+  const ctxQ = PB.buildContextualSearchQuery('Who is its CEO?', [
+    { role: 'user', text: 'Tell me about SpaceX' },
+  ]);
+  assert.match(ctxQ, /spacex/i);
+  assert.match(ctxQ, /ceo/i);
 
-  const rAnagram = await ask('Check if two strings are anagrams in JavaScript');
-  assert.match(rAnagram.assistantMsg.text, /function isAnagram/);
+  // 20. Mocked WebGPU LLM Streaming with <think> + ReAct <tool> Loop
+  let webGpuTurns = 0;
+  const mockWebLlmEngine = {
+    chat: {
+      completions: {
+        async create() {
+          webGpuTurns++;
+          const chunks =
+            webGpuTurns === 1
+              ? ['<thi', 'nk>Need exact product</th', 'ink><tool name="calc">17 * 23</tool>']
+              : ['<think>Got 391 from calc</think>', '17 × 23 is ', '**391**.'];
+          return (async function* () {
+            for (const c of chunks) {
+              yield { choices: [{ delta: { content: c } }] };
+            }
+          })();
+        },
+      },
+    },
+  };
+  const msgsGpu = [
+    { id: 'u-gpu', role: 'user', text: 'What is 17 * 23?', attachments: [] },
+    { id: 'a-gpu', role: 'assistant', text: '', thought: '' },
+  ];
+  await PB.runChatStream({
+    chat: { messages: msgsGpu },
+    assistantMsg: msgsGpu[1],
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: true,
+      settings: { prismbotWebGpuModel: 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC' },
+      dotMemory: [],
+      webLlmEngine: mockWebLlmEngine,
+      appendThoughtChunk(m, t) { m.thought += t; },
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(webGpuTurns, 2);
+  assert.equal(msgsGpu[1].prismbotBrain, 'webgpu');
+  assert.equal(msgsGpu[1].text, '17 × 23 is **391**.');
+  assert.match(msgsGpu[1].thought, /Need exact product/);
+  assert.match(msgsGpu[1].thought, /Got 391 from calc/);
 
   console.log('All PrismBot 2.0 tests passed!');
 })();
