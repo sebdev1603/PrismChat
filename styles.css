@@ -2797,6 +2797,19 @@ button {
   object-fit: contain;
 }
 
+.pet-preview-box.sheet-mode img {
+  width: 92%;
+  height: 92%;
+  object-fit: contain;
+}
+
+.pet-export-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 12px;
+}
+
 .pet-anim-pills {
   display: flex;
   flex-wrap: wrap;

@@ -732,18 +732,26 @@
               </div>
               <div class="pet-anim-pills" id="pet-studio-anim-pills">
                 <button type="button" class="pet-anim-pill active" data-pet-anim="idle">Idle</button>
-                <button type="button" class="pet-anim-pill" data-pet-anim="walk">Walk</button>
-                <button type="button" class="pet-anim-pill" data-pet-anim="talk">Talk</button>
-                <button type="button" class="pet-anim-pill" data-pet-anim="think">Think</button>
-                <button type="button" class="pet-anim-pill" data-pet-anim="happy">Happy</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="runRight">Run</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="wave">Wave</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="jump">Jump</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="running">Working</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="waiting">Waiting</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="review">Review</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="failed">Failed</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="sheet">V2 Sheet</button>
               </div>
-              <a id="pet-download-gif-btn" class="link-btn" download="pet.gif" href="#">Download GIF ↗</a>
+              <div class="pet-export-bar">
+                <a id="pet-download-gif-btn" class="link-btn" download="pet.gif" href="#">Download GIF ↗</a>
+                <button type="button" id="pet-download-sheet-btn" class="link-btn">V2 Sheet (1536×2288)</button>
+                <button type="button" id="pet-download-manifest-btn" class="link-btn">pet.json</button>
+              </div>
             </div>
 
             <div class="pet-form-col">
               <div class="pet-ai-creator">
                 <div class="pet-ai-header">
-                  <label for="pet-ai-prompt-input" style="margin-bottom: 0; font-weight: 600;">✨ AI Pet Designer Agent</label>
+                  <label for="pet-ai-prompt-input" style="margin-bottom: 0; font-weight: 600;">✨ AI Pet Agent · Dots V2</label>
                   <select id="pet-ai-style-select" class="pet-ai-style-select" aria-label="Character visual style">
                     <option value="accurate">Realistic / Faithful</option>
                     <option value="illustrated">Illustrated / Anime</option>

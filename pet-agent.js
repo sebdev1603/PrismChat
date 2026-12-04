@@ -453,7 +453,8 @@
   }) {
     const styleDesc = STYLE_DESCRIPTIONS[styleMode] || STYLE_DESCRIPTIONS.pixel;
     const systemPrompt =
-      'You are the Lead Character Architect for PrismChat. ' +
+      'You are the Lead Character Architect for PrismChat Dots (matching ChatGPT/Codex Desktop Pets). ' +
+      'Design a compact, readable desktop companion with clean silhouette, simple distinct details that read well at 64–192px, and faithful subject traits. ' +
       'Given the user request, optional reference-image vision brief, and target visual style, output ONLY a valid JSON object with:\n' +
       '{\n' +
       '  "name": "short fitting 1-2 word name",\n' +
@@ -467,7 +468,7 @@
       '  "personality": "concise 1-sentence companion personality",\n' +
       '  "voiceStyle": "short speaking tone",\n' +
       '  "visualPlan": "exact anatomical layout, pose, markings, and proportions to draw in a 128x128 canvas",\n' +
-      '  "imagePrompt": "rich standalone prompt for an image generator: isolated centered full-body character on solid pure white #FFFFFF background, clean edges, no text, no border"\n' +
+      '  "imagePrompt": "ChatGPT Dots prompt formula: cute, clean digital desktop pet companion, front-facing or 3/4 neutral upright pose, readable silhouette, exact coat/colors/markings, soft studio lighting, isolated on solid pure white #FFFFFF background, no text, no border"\n' +
       '}';
 
     const parts = [`Target Style: ${styleMode} (${styleDesc})`];
@@ -597,37 +598,30 @@
       : prompt;
 
     // ------------------------------------------------------------------
-    // Stage 1: Vision Inspection
+    // Stage 1: Brief & Vision Setup
     // ------------------------------------------------------------------
+    onStep('brief', 'running', attachment?.isImage ? 'Inspecting photo & designing brief...' : 'Designing character brief...');
     let visionBrief = null;
     if (attachment?.isImage && !isOffline) {
-      onStep('vision', 'running', 'Inspecting reference picture...');
       visionBrief = await inspectReferenceImage({ attachment, prompt: effectivePrompt, runtime });
-      onStep(
-        'vision',
-        visionBrief ? 'done' : 'skipped',
-        visionBrief ? `Detected ${visionBrief.subjectType || 'subject'}` : 'Using extracted color palette'
-      );
-    } else if (attachment?.isImage) {
-      onStep('vision', 'skipped', 'Offline mode — using local color & cutout analysis');
-    } else {
-      onStep('vision', 'skipped', 'No reference image attached');
     }
 
-    // ------------------------------------------------------------------
-    // Photo Cutout Direct Mode (no AI redrawing)
-    // ------------------------------------------------------------------
     if (attachment?.isImage && pictureMode === 'photo' && attachment.spriteDataUrl) {
-      onStep('blueprint', 'skipped', 'Keeping original photo subject');
-      onStep('artwork', 'running', 'Preparing animated cutout sprite...');
+      onStep('brief', 'done', visionBrief ? `Detected ${visionBrief.subjectType || 'photo subject'}` : 'Photo cutout brief ready');
+      onStep('concept', 'done', 'Using original photo cutout');
+      onStep('snap', 'running', styleMode === 'pixel' ? 'Pixel-snapping sprite...' : 'Aligning sprite...');
       const stem = attachment.name ? attachment.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() : 'Companion';
       const fallback = window.PrismPet.parsePetFromPrompt(effectivePrompt || stem);
+      let snappedUrl = attachment.spriteDataUrl;
+      if (styleMode === 'pixel' && window.PrismPet.pixelSnapDataUrl) {
+        snappedUrl = await window.PrismPet.pixelSnapDataUrl(snappedUrl, 36);
+      }
       const spec = window.PrismPet.normalizePetSpec({
         ...fallback,
         name: previousSpec?.name || fallback.name || stem.slice(0, 20) || 'Companion',
         species: visionBrief?.subjectType || fallback.species || stem.slice(0, 28) || 'photo companion',
         styleMode,
-        spriteDataUrl: attachment.spriteDataUrl,
+        spriteDataUrl: snappedUrl,
         svgMarkup: '',
         shapes: [],
         addFace: false,
@@ -635,19 +629,20 @@
         secondaryColor: visionBrief?.exactColors?.secondary || attachment.extractedColors?.[1] || fallback.secondaryColor,
         accentColor: visionBrief?.exactColors?.accent || attachment.extractedColors?.[2] || fallback.accentColor,
       });
-      onStep('artwork', 'done', 'Photo cutout ready');
-      onStep('verify', 'running', 'Checking sprite & building animations...');
       await window.PrismPet.preloadPetSprite(spec);
-      onStep('verify', 'done', 'Animations ready');
-      return { spec, visionBrief, blueprint: null, sourceLabel: 'Photo Cutout Animator' };
+      onStep('snap', 'done', 'Sprite aligned');
+
+      onStep('atlas', 'running', 'Building 8×11 V2 sprite sheet (73 frames)...');
+      const atlas = window.PrismPet.buildCodexSpriteSheet(spec, { encodeDataUrl: false });
+      onStep('atlas', 'done', `${atlas.qa.nonEmptyActive}/${atlas.qa.activeCells} frames (${atlas.qa.width}×${atlas.qa.height})`);
+
+      onStep('qa', 'running', 'Running pet_check QA & packaging...');
+      onStep('qa', atlas.qa.passed ? 'done' : 'error', atlas.qa.passed ? 'QA passed · pet.json ready' : 'Partial atlas QA');
+      return { spec, visionBrief, blueprint: null, sourceLabel: 'Dots Photo Cutout', atlas };
     }
 
-    // ------------------------------------------------------------------
-    // Stage 2: Character Blueprint
-    // ------------------------------------------------------------------
     let blueprint = null;
     if (!isOffline) {
-      onStep('blueprint', 'running', 'Designing character blueprint...');
       blueprint = await designCharacterBlueprint({
         prompt: effectivePrompt,
         styleMode,
@@ -657,13 +652,6 @@
         refinementNote,
         runtime,
       });
-      onStep(
-        'blueprint',
-        blueprint ? 'done' : 'skipped',
-        blueprint ? `${blueprint.name || 'Character'} (${blueprint.species || 'custom'})` : 'Using prompt parser'
-      );
-    } else {
-      onStep('blueprint', 'skipped', 'Offline mode — using local parser');
     }
 
     if (!blueprint) {
@@ -677,23 +665,28 @@
         styleMode,
         visualPlan: combined || parsed.species,
         imagePrompt:
-          `Isolated single centered full-body character on a solid pure white #FFFFFF background, clean edges, no text. ` +
+          `Cute digital desktop pet companion, upright front-facing pose, readable silhouette, isolated on solid pure white #FFFFFF background, no text. ` +
           `Style: ${STYLE_DESCRIPTIONS[styleMode] || STYLE_DESCRIPTIONS.pixel}. Request: ${effectivePrompt || parsed.species}.`,
       };
     }
+    onStep(
+      'brief',
+      'done',
+      `${blueprint.name || 'Character'} (${blueprint.species || 'custom'})`
+    );
 
     // ------------------------------------------------------------------
-    // Stage 3: Artwork Generation (Raster Image -> Articulated SVG -> Fallback)
+    // Stage 2: Base Character Generation
     // ------------------------------------------------------------------
-    onStep('artwork', 'running', 'Generating character artwork...');
-    let sourceLabel = 'AI Pet Agent';
+    onStep('concept', 'running', 'Generating base character...');
+    let sourceLabel = 'Dots Pet Agent';
     let spriteDataUrl = '';
     let svgMarkup = '';
 
     if (!isOffline && !refinementNote) {
       const rasterPrompt =
         blueprint.imagePrompt ||
-        `Isolated centered full-body character on solid pure white #FFFFFF background, no text, no frame. Style: ${
+        `Cute digital desktop pet companion on solid pure white #FFFFFF background, clean edges, no text. Style: ${
           STYLE_DESCRIPTIONS[styleMode] || STYLE_DESCRIPTIONS.pixel
         }. Character: ${blueprint.species} (${blueprint.visualPlan || effectivePrompt}).`;
 
@@ -705,7 +698,7 @@
       });
       if (raster?.spriteDataUrl) {
         spriteDataUrl = raster.spriteDataUrl;
-        sourceLabel = `AI Image (${raster.modelUsed})`;
+        sourceLabel = `Dots Image (${raster.modelUsed})`;
         if (raster.extractedColors?.length === 3) {
           blueprint.primaryColor = blueprint.primaryColor || raster.extractedColors[0];
           blueprint.secondaryColor = blueprint.secondaryColor || raster.extractedColors[1];
@@ -726,27 +719,28 @@
         runtime,
       });
       if (svgMarkup) {
-        sourceLabel = 'AI SVG Artist';
+        sourceLabel = 'Dots SVG Artist';
       }
     }
 
     if (!spriteDataUrl && !svgMarkup && attachment?.spriteDataUrl) {
       spriteDataUrl = attachment.spriteDataUrl;
-      sourceLabel = 'Photo Cutout';
+      sourceLabel = 'Dots Photo Cutout';
     }
-
-    onStep('artwork', spriteDataUrl || svgMarkup ? 'done' : 'skipped', sourceLabel);
+    onStep('concept', spriteDataUrl || svgMarkup ? 'done' : 'skipped', sourceLabel);
 
     // ------------------------------------------------------------------
-    // Stage 4: Verification & Self-Repair
+    // Stage 3: Pixel-Snapping & Alignment
     // ------------------------------------------------------------------
-    onStep('verify', 'running', 'Verifying artwork & animations...');
+    onStep('snap', 'running', styleMode === 'pixel' ? 'Pixel-snapping & aligning...' : 'Sanitizing & aligning...');
+    if (spriteDataUrl && styleMode === 'pixel' && window.PrismPet.pixelSnapDataUrl) {
+      spriteDataUrl = await window.PrismPet.pixelSnapDataUrl(spriteDataUrl, 36);
+    }
     if (svgMarkup && !spriteDataUrl) {
-      const cleanSvg = window.PrismPet.sanitizeSvgMarkup(svgMarkup);
-      svgMarkup = cleanSvg;
-      let check = cleanSvg ? await verifyImageOnCanvas(svgToDataUrl(cleanSvg)) : { ok: false, reason: 'SVG failed sanitization' };
+      svgMarkup = window.PrismPet.sanitizeSvgMarkup(svgMarkup);
+      let check = svgMarkup ? await verifyImageOnCanvas(svgToDataUrl(svgMarkup)) : { ok: false, reason: 'SVG failed sanitization' };
       if (!check.ok && !isOffline) {
-        onStep('verify', 'running', `Self-repairing SVG (${check.reason})...`);
+        onStep('snap', 'running', `Self-repairing SVG (${check.reason})...`);
         const repairedRaw = await repairSvgArtwork({
           brokenSvg: svgMarkup || '<svg></svg>',
           failureReason: check.reason,
@@ -759,8 +753,7 @@
           const recheck = await verifyImageOnCanvas(svgToDataUrl(repairedClean));
           if (recheck.ok) {
             svgMarkup = repairedClean;
-            check = recheck;
-            sourceLabel = 'AI SVG Artist (self-repaired)';
+            sourceLabel = 'Dots SVG Artist (repaired)';
           } else {
             svgMarkup = '';
           }
@@ -771,7 +764,7 @@
     }
 
     if (!spriteDataUrl && !svgMarkup) {
-      sourceLabel = 'Built-in Character Engine';
+      sourceLabel = 'Dots Procedural Engine';
     }
 
     const finalSpec = window.PrismPet.normalizePetSpec({
@@ -789,9 +782,22 @@
     }
 
     await window.PrismPet.preloadPetSprite(finalSpec);
-    onStep('verify', 'done', 'Verified & animated');
+    onStep('snap', 'done', 'Aligned & preloaded');
 
-    return { spec: finalSpec, visionBrief, blueprint, sourceLabel };
+    // ------------------------------------------------------------------
+    // Stage 4: Assemble 8x11 V2 Sprite Sheet (1536x2288, 73 frames)
+    // ------------------------------------------------------------------
+    onStep('atlas', 'running', 'Building 8×11 V2 sprite sheet (73 frames)...');
+    const atlas = window.PrismPet.buildCodexSpriteSheet(finalSpec, { encodeDataUrl: false });
+    onStep('atlas', 'done', `${atlas.qa.nonEmptyActive}/${atlas.qa.activeCells} frames (${atlas.qa.width}×${atlas.qa.height})`);
+
+    // ------------------------------------------------------------------
+    // Stage 5: Visual QA (pet_check) & Packaging
+    // ------------------------------------------------------------------
+    onStep('qa', 'running', 'Running pet_check QA & packaging...');
+    onStep('qa', atlas.qa.passed ? 'done' : 'error', atlas.qa.passed ? 'QA passed · pet.json ready' : 'Partial atlas QA');
+
+    return { spec: finalSpec, visionBrief, blueprint, sourceLabel, atlas };
   }
 
   window.PrismPetAgent = {

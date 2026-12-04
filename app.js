@@ -396,6 +396,8 @@
     petPreviewGif: $('pet-preview-gif'),
     petStudioAnimPills: $('pet-studio-anim-pills'),
     petDownloadGifBtn: $('pet-download-gif-btn'),
+    petDownloadSheetBtn: $('pet-download-sheet-btn'),
+    petDownloadManifestBtn: $('pet-download-manifest-btn'),
     petNameInput: $('pet-name-input'),
     petSpeciesSelect: $('pet-species-select'),
     petCustomRow: $('pet-custom-row'),
@@ -936,6 +938,33 @@
       showToast('Custom GIF loaded!');
     });
     els.petSaveBtn.addEventListener('click', saveCustomPetFromStudio);
+    if (els.petDownloadSheetBtn) {
+      els.petDownloadSheetBtn.addEventListener('click', () => {
+        if (!window.PrismPet?.buildCodexSpriteSheet) return;
+        const spec = getStudioPetSpec();
+        const atlas = window.PrismPet.buildCodexSpriteSheet(spec, { encodeDataUrl: true });
+        const a = document.createElement('a');
+        a.href = atlas.dataUrl;
+        a.download = `${atlas.manifest.id}-spritesheet-v2.png`;
+        a.click();
+        showToast(`Exported ${atlas.qa.width}×${atlas.qa.height} V2 Sprite Sheet (${atlas.qa.nonEmptyActive} frames)`);
+      });
+    }
+    if (els.petDownloadManifestBtn) {
+      els.petDownloadManifestBtn.addEventListener('click', () => {
+        if (!window.PrismPet?.buildCodexSpriteSheet) return;
+        const spec = getStudioPetSpec();
+        const atlas = window.PrismPet.buildCodexSpriteSheet(spec, { encodeDataUrl: false });
+        const blob = new Blob([JSON.stringify(atlas.manifest, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'pet.json';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast('Exported Dots V2 pet.json manifest');
+      });
+    }
 
     document.getElementById('welcome-studio').onclick = () => openPetModal('studio');
 
@@ -2446,7 +2475,7 @@
     }
     assistantMsg.thought += chunkText;
     assistantMsg.thoughtDurationMs = Date.now() - assistantMsg._thoughtStartTs;
-    setPetAnimState('think');
+    setPetAnimState('waiting');
   }
 
   function markThinkingDone(assistantMsg) {
@@ -2454,7 +2483,7 @@
       assistantMsg.thoughtDurationMs = Date.now() - assistantMsg._thoughtStartTs;
       assistantMsg.thinkingDone = true;
     }
-    setPetAnimState('talk');
+    setPetAnimState('running');
   }
 
   async function runOpenAiStream(chat, assistantMsg, signal, retriedFreeRouter = false) {
@@ -3032,7 +3061,8 @@
     persistChats();
     renderActiveChat();
     if (getActivePet()) {
-      triggerPetHappy(true);
+      const isErr = Boolean(assistantMsg.spikeError) || (assistantMsg.text || '').startsWith('⚠️');
+      triggerPetHappy(true, isErr ? 'failed' : 'review');
     }
   }
 
@@ -4576,7 +4606,7 @@
     renderActiveChat();
     const pet = getActivePet();
     if (pet) {
-      triggerPetHappy(false);
+      triggerPetHappy(false, 'wave');
       showPetBubble(`Hi! I'm ${pet.name}!`);
       showToast(`Active Pet: ${pet.name}`);
     } else {
@@ -4587,36 +4617,42 @@
   function setPetAnimState(animName) {
     const pet = getActivePet();
     if (!pet || !window.PrismPet) return;
-    const valid = window.PrismPet.ANIM_STATES.includes(animName) ? animName : 'idle';
+    const valid = window.PrismPet.resolveAnimState
+      ? window.PrismPet.resolveAnimState(animName)
+      : (window.PrismPet.ANIM_STATES.includes(animName) ? animName : 'idle');
     state.pet.currentAnim = valid;
     const gifs = window.PrismPet.generatePetGifs(pet);
     if (els.petStageGif) {
-      els.petStageGif.src = gifs[valid];
+      els.petStageGif.src = gifs[valid] || gifs.idle;
     }
     if (els.petStageState) {
-      els.petStageState.textContent = valid;
+      els.petStageState.textContent = valid === 'runRight' || valid === 'runLeft' ? 'run' : valid;
     }
     if (els.petStage) {
-      els.petStage.classList.toggle('walking', valid === 'walk');
+      els.petStage.classList.toggle('walking', valid === 'runRight' || valid === 'runLeft');
     }
   }
 
+  let petWalkDirToggle = false;
   function triggerPetWalk(durationMs = 4500) {
     if (!getActivePet() || state.isStreaming) return;
     clearTimeout(state.pet.walkTimer);
-    setPetAnimState('walk');
+    petWalkDirToggle = !petWalkDirToggle;
+    const dirState = petWalkDirToggle ? 'runLeft' : 'runRight';
+    setPetAnimState(dirState);
     state.pet.walkTimer = setTimeout(() => {
-      if (!state.isStreaming && state.pet.currentAnim === 'walk') {
+      if (!state.isStreaming && (state.pet.currentAnim === 'runRight' || state.pet.currentAnim === 'runLeft')) {
         setPetAnimState('idle');
       }
     }, durationMs);
   }
 
-  function triggerPetHappy(fromReply = false) {
+  function triggerPetHappy(fromReply = false, overrideState = '') {
     const pet = getActivePet();
     if (!pet) return;
     clearTimeout(state.pet.happyTimer);
-    setPetAnimState('happy');
+    const targetState = overrideState || (fromReply ? 'review' : 'jump');
+    setPetAnimState(targetState);
     if (!fromReply) {
       const lines = [
         `Ready to help!`,
@@ -4626,11 +4662,53 @@
       showPetBubble(lines[Math.floor(Math.random() * lines.length)]);
     }
     state.pet.happyTimer = setTimeout(() => {
-      if (!state.isStreaming && state.pet.currentAnim === 'happy') {
+      if (!state.isStreaming && state.pet.currentAnim === targetState) {
         setPetAnimState('idle');
       }
-    }, 2500);
+    }, targetState === 'failed' ? 3000 : 2500);
   }
+
+  // 16-direction cursor-look tracking (matching ChatGPT/Codex Dots V2)
+  (() => {
+    let lookResetTimer = null;
+    let lookRaf = 0;
+    document.addEventListener('pointermove', (e) => {
+      if (lookRaf) return;
+      lookRaf = requestAnimationFrame(() => {
+        lookRaf = 0;
+        const pet = getActivePet();
+        if (
+          !pet ||
+          !window.PrismPet?.renderLookFrameDataUrl ||
+          state.isStreaming ||
+          state.pet.currentAnim !== 'idle' ||
+          els.petStage.classList.contains('hidden') ||
+          !els.petModal.classList.contains('hidden')
+        ) {
+          return;
+        }
+        const rect = els.petStageGif?.getBoundingClientRect();
+        if (!rect || !rect.width) return;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
+        if (dist < 28 || dist > 560) return;
+
+        // Clockwise 16-direction index (0 = up, 4 = right, 8 = down, 12 = left)
+        const angle = Math.atan2(e.clientY - cy, e.clientX - cx) + Math.PI / 2;
+        const norm = ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const dirIdx = Math.round((norm / (Math.PI * 2)) * 16) % 16;
+        els.petStageGif.src = window.PrismPet.renderLookFrameDataUrl(pet, dirIdx);
+
+        clearTimeout(lookResetTimer);
+        lookResetTimer = setTimeout(() => {
+          if (state.pet.currentAnim === 'idle' && !state.isStreaming) {
+            setPetAnimState('idle');
+          }
+        }, 1100);
+      });
+    });
+  })();
 
   function showPetBubble(text) {
     if (!els.petBubble) return;
@@ -5190,10 +5268,11 @@
   function renderAgentStepProgress(stepState) {
     if (!els.petAgentSteps) return;
     const labels = [
-      ['vision', '1. Inspect reference image'],
-      ['blueprint', '2. Design character blueprint'],
-      ['artwork', '3. Generate character artwork'],
-      ['verify', '4. Verify & animate'],
+      ['brief', '1. Brief & vision setup'],
+      ['concept', '2. Base character concept'],
+      ['snap', '3. Pixel-snap & alignment'],
+      ['atlas', '4. Build 8×11 V2 sprite sheet (73 frames)'],
+      ['qa', '5. Visual QA (pet_check) & package'],
     ];
     els.petAgentSteps.classList.remove('hidden');
     els.petAgentSteps.innerHTML = '';
@@ -5325,8 +5404,19 @@
   function updatePetStudioPreview() {
     if (!window.PrismPet || !els.petPreviewGif) return;
     const spec = getStudioPetSpec();
-    const gifs = window.PrismPet.generatePetGifs(spec);
     const anim = state.pet.studioAnim || 'idle';
+    const previewBox = els.petPreviewGif.closest('.pet-preview-box');
+
+    if (anim === 'sheet' && window.PrismPet.buildCodexSpriteSheet) {
+      const atlas = window.PrismPet.buildCodexSpriteSheet(spec, { encodeDataUrl: true });
+      if (previewBox) previewBox.classList.add('sheet-mode');
+      els.petPreviewGif.alt = `${spec.name} V2 Sprite Sheet (${atlas.qa.width}×${atlas.qa.height})`;
+      els.petPreviewGif.src = atlas.dataUrl;
+      return;
+    }
+
+    if (previewBox) previewBox.classList.remove('sheet-mode');
+    const gifs = window.PrismPet.generatePetGifs(spec);
     const gifUrl = gifs[anim] || gifs.idle;
     els.petPreviewGif.alt = `${spec.name}, ${spec.species}, ${anim} preview`;
     els.petPreviewGif.src = gifUrl;
