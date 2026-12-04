@@ -110,6 +110,7 @@
     return {
       chunkId: `${meta.docId}#${meta.sectionIndex}`,
       docId: meta.docId,
+      chatId: meta.chatId || null,
       packId: meta.packId || null,
       title: meta.title || meta.docId,
       sourceType: meta.sourceType || 'document',
@@ -123,18 +124,27 @@
     };
   }
 
-  function indexDocument(doc, { chunkSize = DEFAULT_CHUNK_SIZE, overlap = DEFAULT_OVERLAP, maxChunks = DEFAULT_MAX_CHUNKS } = {}) {
-    if (!doc || !doc.text) return { indexedChunks: 0, docId: null };
-    const docId = String(doc.id || doc.title || `doc_${Date.now()}`);
+  function indexDocument(
+    doc,
+    { chunkSize = DEFAULT_CHUNK_SIZE, overlap = DEFAULT_OVERLAP, maxChunks = DEFAULT_MAX_CHUNKS, maxDocChunks = null } = {}
+  ) {
+    if (!doc || !doc.text) return { indexedChunks: 0, totalChunks: 0, truncated: false, docId: null, chatId: null };
+    const chatId = doc.chatId ? String(doc.chatId) : null;
+    const rawDocId = String(doc.id || doc.title || `doc_${Date.now()}`);
+    const docId = chatId && doc.sourceType !== 'knowledge_pack' ? `${chatId}::${rawDocId}` : rawDocId;
     chunks = chunks.filter((c) => c.docId !== docId);
 
-    const textChunks = splitIntoChunks(doc.text, chunkSize, overlap);
-    for (let i = 0; i < textChunks.length; i++) {
+    const rawTextChunks = splitIntoChunks(doc.text, chunkSize, overlap);
+    const cap = Math.max(1, Math.min(maxChunks, Number(maxDocChunks) > 0 ? Number(maxDocChunks) : maxChunks));
+    const boundedTextChunks = rawTextChunks.slice(0, cap);
+
+    for (let i = 0; i < boundedTextChunks.length; i++) {
       chunks.push(
-        buildChunkRecord(textChunks[i], {
+        buildChunkRecord(boundedTextChunks[i], {
           docId,
+          chatId,
           packId: doc.packId || null,
-          title: doc.title || docId,
+          title: doc.title || rawDocId,
           sourceType: doc.sourceType || 'document',
           url: doc.url || '',
           sectionIndex: i,
@@ -147,7 +157,13 @@
       chunks = chunks.slice(chunks.length - maxChunks);
     }
     rebuildCorpusStats();
-    return { indexedChunks: textChunks.length, docId };
+    return {
+      indexedChunks: boundedTextChunks.length,
+      totalChunks: rawTextChunks.length,
+      truncated: rawTextChunks.length > boundedTextChunks.length,
+      docId,
+      chatId,
+    };
   }
 
   function indexKnowledgePack(pack, opts = {}) {
@@ -203,12 +219,23 @@
     return prev - chunks.length;
   }
 
-  function listIndexedSources() {
+  function clearChatDocuments(chatId) {
+    if (!chatId) return 0;
+    const prev = chunks.length;
+    const target = String(chatId);
+    chunks = chunks.filter((c) => c.chatId !== target || c.sourceType === 'knowledge_pack');
+    rebuildCorpusStats();
+    return prev - chunks.length;
+  }
+
+  function listIndexedSources({ chatId = null } = {}) {
     const byDoc = new Map();
     for (const c of chunks) {
+      if (chatId && c.sourceType !== 'knowledge_pack' && c.chatId !== String(chatId)) continue;
       if (!byDoc.has(c.docId)) {
         byDoc.set(c.docId, {
           docId: c.docId,
+          chatId: c.chatId || null,
           packId: c.packId,
           title: c.title,
           sourceType: c.sourceType,
@@ -271,6 +298,8 @@
           if (diffA.length > 0 && diffB.length > 0) {
             conflicts.push({
               type: 'numeric-mismatch',
+              docIdA: a.docId,
+              docIdB: b.docId,
               sourceA: a.title,
               sourceB: b.title,
               valuesA: diffA.slice(0, 3),
@@ -288,6 +317,8 @@
         if ((aPos && bNeg) || (aNeg && bPos)) {
           conflicts.push({
             type: 'polarity-contradiction',
+            docIdA: a.docId,
+            docIdB: b.docId,
             sourceA: a.title,
             sourceB: b.title,
             message: `Contradictory claims between "${a.title}" and "${b.title}".`,
@@ -326,7 +357,7 @@
 
   function retrieve(
     query,
-    { topK = 4, maxChars = 1400, minScore = 0.16, includeWebChunks = [] } = {}
+    { topK = 4, maxChars = 1400, minScore = 0.16, includeWebChunks = [], chatId = null } = {}
   ) {
     const qText = String(query || '').trim();
     if (!qText) {
@@ -341,6 +372,7 @@
       .map((w, idx) =>
         buildChunkRecord(String(w.text).slice(0, DEFAULT_CHUNK_SIZE), {
           docId: w.docId || `web_${idx}`,
+          chatId: chatId ? String(chatId) : null,
           packId: null,
           title: w.title || w.url || `Web Source ${idx + 1}`,
           sourceType: 'web',
@@ -349,17 +381,21 @@
         })
       );
 
-    const pool = [...chunks, ...ephemeralChunks];
+    const scopedChunks = chatId
+      ? chunks.filter((c) => c.sourceType === 'knowledge_pack' || c.chatId === String(chatId))
+      : chunks.filter((c) => !c.chatId || c.sourceType === 'knowledge_pack');
+
+    const pool = [...scopedChunks, ...ephemeralChunks];
     if (pool.length === 0) {
       const unc = assessUncertainty([], []);
       return { chunks: [], sources: [], conflicts: [], ...unc, promptContext: '' };
     }
 
-    const localDf = new Map(docFreq);
-    let localLen = totalDocLen;
-    for (const ec of ephemeralChunks) {
-      localLen += ec.docLen;
-      for (const term of ec.tf.keys()) {
+    const localDf = new Map();
+    let localLen = 0;
+    for (const c of pool) {
+      localLen += c.docLen;
+      for (const term of c.tf.keys()) {
         localDf.set(term, (localDf.get(term) || 0) + 1);
       }
     }
@@ -410,7 +446,6 @@
     }
 
     const conflicts = detectConflicts(selected);
-    const { confidence, uncertaintyNotice } = assessUncertainty(selected, conflicts);
 
     const sources = [];
     const seenSources = new Set();
@@ -428,6 +463,19 @@
       }
     });
 
+    const refForDoc = (docId) => sources.find((s) => s.docId === docId)?.ref || '';
+    const citedConflicts = conflicts.map((c) => {
+      const refA = refForDoc(c.docIdA);
+      const refB = refForDoc(c.docIdB);
+      const citedMessage =
+        refA && refB
+          ? `${c.message} (Compare [${refA}] vs [${refB}])`
+          : c.message;
+      return { ...c, refA, refB, message: citedMessage };
+    });
+
+    const { confidence, uncertaintyNotice } = assessUncertainty(selected, citedConflicts);
+
     const promptLines = [];
     if (selected.length > 0) {
       promptLines.push('Retrieved Knowledge (cite as [S1], [S2], synthesize rather than copying verbatim):');
@@ -443,7 +491,7 @@
     return {
       chunks: selected,
       sources,
-      conflicts,
+      conflicts: citedConflicts,
       confidence,
       uncertaintyNotice,
       promptContext: promptLines.join('\n'),
@@ -456,6 +504,7 @@
     loadKnowledgePackFromUrl,
     unloadKnowledgePack,
     removeDocument,
+    clearChatDocuments,
     listIndexedSources,
     clearIndex,
     retrieve,

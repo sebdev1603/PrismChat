@@ -3254,10 +3254,12 @@
       const ragApi = typeof window !== 'undefined' ? window.PrismBotRAG : null;
       let ragResult = null;
       if (ragApi) {
+        const ragChatId = chat?.id || 'default_chat';
         for (const att of lastUserMsg?.attachments || []) {
           if (att?.text) {
             ragApi.indexDocument({
               id: att.id || att.name || `att_${Date.now()}`,
+              chatId: ragChatId,
               title: att.name || 'Attached Document',
               text: att.text,
               sourceType: 'user_document',
@@ -3282,6 +3284,7 @@
           topK: 4,
           maxChars: 1400,
           includeWebChunks: webChunks,
+          chatId: ragChatId,
         });
         assistantMsg.prismbotRag = {
           chunkCount: ragResult.chunks.length,

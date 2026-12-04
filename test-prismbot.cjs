@@ -1911,5 +1911,98 @@ async function ask(text, history = [], opts = {}) {
   const ctxScriptMatches = htmlText.match(/prismbot-context\.js/g) || [];
   assert.equal(ctxScriptMatches.length, 1);
 
+  // 74. Cross-Chat RAG Isolation with Identical Filenames + Shared Knowledge Pack
+  PBRAG.clearIndex();
+  PBRAG.indexDocument({
+    id: 'notes.txt',
+    chatId: 'chat-A',
+    title: 'notes.txt',
+    text: 'Project Aurora launch date is March 12 in Austin.',
+    sourceType: 'user_document',
+  });
+  PBRAG.indexDocument({
+    id: 'notes.txt',
+    chatId: 'chat-B',
+    title: 'notes.txt',
+    text: 'Project Aurora launch date is November 28 in Berlin.',
+    sourceType: 'user_document',
+  });
+  PBRAG.indexKnowledgePack({
+    id: 'shared-pack',
+    documents: [
+      { id: 'pack-aurora', title: 'Aurora Public FAQ', text: 'Project Aurora is an open-source browser runtime.' },
+    ],
+  });
+
+  const ragResA = PBRAG.retrieve('When is Project Aurora launch date?', { chatId: 'chat-A', topK: 4 });
+  assert.ok(ragResA.chunks.some((c) => c.text.includes('March 12')));
+  assert.equal(ragResA.chunks.some((c) => c.text.includes('November 28')), false);
+  assert.ok(ragResA.chunks.some((c) => c.sourceType === 'knowledge_pack'));
+
+  const ragResB = PBRAG.retrieve('When is Project Aurora launch date?', { chatId: 'chat-B', topK: 4 });
+  assert.ok(ragResB.chunks.some((c) => c.text.includes('November 28')));
+  assert.equal(ragResB.chunks.some((c) => c.text.includes('March 12')), false);
+  assert.ok(ragResB.chunks.some((c) => c.sourceType === 'knowledge_pack'));
+
+  // 75. Replaced Document Invalidation & Pack Unload
+  PBRAG.indexDocument({
+    id: 'notes.txt',
+    chatId: 'chat-A',
+    title: 'notes.txt',
+    text: 'Project Aurora launch date was moved to May 4 in Austin.',
+    sourceType: 'user_document',
+  });
+  const ragResAUpdated = PBRAG.retrieve('Project Aurora launch date', { chatId: 'chat-A', topK: 4 });
+  assert.ok(ragResAUpdated.chunks.some((c) => c.text.includes('May 4')));
+  assert.equal(ragResAUpdated.chunks.some((c) => c.text.includes('March 12')), false);
+
+  const unloadedCount = PBRAG.unloadKnowledgePack('shared-pack');
+  assert.ok(unloadedCount >= 1);
+  const afterPackUnload = PBRAG.retrieve('open-source browser runtime', { chatId: 'chat-A' });
+  assert.equal(afterPackUnload.chunks.some((c) => c.sourceType === 'knowledge_pack'), false);
+
+  // 76. Bounded Indexing Before Embedding Construction
+  let embedCalls = 0;
+  const origComputeEmb = PBM.computeEmbedding;
+  PBM.computeEmbedding = (t) => {
+    embedCalls++;
+    return origComputeEmb(t);
+  };
+  const hugeDoc = Array.from({ length: 40 }, (_, i) => `Section ${i} discusses turbine telemetry parameter ${i}.`).join(' ');
+  const boundedIndexRes = PBRAG.indexDocument(
+    { id: 'huge.txt', chatId: 'chat-A', title: 'huge.txt', text: hugeDoc, sourceType: 'user_document' },
+    { chunkSize: 150, overlap: 20, maxChunks: 4 }
+  );
+  PBM.computeEmbedding = origComputeEmb;
+  assert.equal(boundedIndexRes.indexedChunks, 4);
+  assert.equal(boundedIndexRes.truncated, true);
+  assert.equal(embedCalls, 4);
+
+  // 77. Conflicting Evidence Includes Citations & Absent Answer Reports Low Confidence
+  PBRAG.clearIndex();
+  PBRAG.indexDocument({
+    id: 'doc-c1',
+    chatId: 'chat-C',
+    title: 'Vendor Spec A',
+    text: 'The battery capacity of Model Z is 4200 mAh with fast charging.',
+    sourceType: 'user_document',
+  });
+  PBRAG.indexDocument({
+    id: 'doc-c2',
+    chatId: 'chat-C',
+    title: 'Vendor Spec B',
+    text: 'The battery capacity of Model Z is 5100 mAh with fast charging.',
+    sourceType: 'user_document',
+  });
+  const citedConflict = PBRAG.retrieve('Model Z battery capacity mAh', { chatId: 'chat-C' });
+  assert.ok(citedConflict.conflicts.length >= 1);
+  assert.match(citedConflict.conflicts[0].message, /\[S\d+\]/);
+  assert.match(citedConflict.promptContext, /Compare \[S\d+\] vs \[S\d+\]/);
+
+  const absentRes = PBRAG.retrieve('quantum chromodynamics lattice spacing', { chatId: 'chat-C' });
+  assert.equal(absentRes.chunks.length, 0);
+  assert.equal(absentRes.confidence, 'low');
+  PBRAG.clearIndex();
+
   console.log('All PrismBot 2.0 tests passed!');
 })();
