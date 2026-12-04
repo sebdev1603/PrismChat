@@ -109,19 +109,19 @@ flowchart TD
 ### Phase 0 — Modularization & Evaluation Baseline
 - [ ] Split `prismbot.js` internals into `prismbot/` modules while preserving all 14 `window.PrismBot` exports.
 - [ ] Trim `app.js:2874` `runtime` object so `PrismBot` does not receive unrelated Gemini/OpenAI credentials.
-- [ ] Update `server.py` and `local_app.py` static allowlists and `LOCAL_BUNDLE_FILES`.
+- [x] Update `server.py` and `local_app.py` static allowlists and `LOCAL_BUNDLE_FILES`.
 - [ ] Create `eval/prismbot-eval.cjs` (60+ task benchmark) and isolate `localStorage`/state between test cases in `test-prismbot.cjs`.
 - **Exit Criteria:** `node test-prismbot.cjs` and `node test-pet.cjs` pass 100%; baseline scorecard recorded.
 
 ### Phase 1 — Context-Aware Search, Honest Fallbacks & Curated Knowledge Pack
-- [ ] Add `buildContextualSearchQuery(userText, history)` for pronoun resolution (`it`, `its`, `they`, `that`, `he`, `she`).
+- [x] Add `buildContextualSearchQuery(userText, history)` for pronoun resolution (`it`, `its`, `they`, `that`, `he`, `she`).
 - [ ] Add relevance-score gating in `formatWebNavigationAnswer` and `server.py` (`run_prismbot_search`) to reject off-topic Wikipedia summaries.
-- [ ] Replace `"Thinking Through: ... Core angle"` filler in `synthesizeGeneralAnswer` with concise, honest guidance; replace artificial `8 ms` per-token delay with `requestAnimationFrame`/batched streaming.
+- [x] Replace `"Thinking Through: ... Core angle"` filler in `synthesizeGeneralAnswer` with concise, honest guidance; replace artificial `8 ms` per-token delay with `requestAnimationFrame`/batched streaming.
 - [ ] Ship curated `prismbot-dataset-pack.json` in repo root and upgrade `train_prismbot.py` (chat templates, multi-turn, `--dataset all`, `--merge`, eval split).
 - **Exit Criteria:** Zero hollow `"Thinking Through"` outputs; contextual search tests pass; zero 404s on `/prismbot-dataset-pack.json`.
 
 ### Phase 2 — Worker-Isolated Neural Runtime (WebGPU + WASM Fallback)
-- [ ] Implement `probeHardwareCapabilities()` and Tier A/B/C/D auto-routing.
+- [x] Implement `probeHardwareCapabilities()` and Tier A/B/C/D auto-routing.
 - [ ] Move WebLLM to `inference-worker.js` (`WebWorkerMLCEngine`) with `<think>` stream parsing.
 - [ ] Add Tier C Transformers.js v3 (`SmolLM2-360M-Instruct` / `Qwen2.5-0.5B-Instruct` `q4`) ONNX pipeline in `inference-worker.js`.
 - [ ] Add capability-aware WebGPU/WASM prompt & IndexedDB cache management UI in `index.html` / `app.js`; add mocked WebGPU Worker tests to `test-prismbot.cjs`.
@@ -141,7 +141,7 @@ flowchart TD
 
 ### Phase 5 — Reasoning, Coding & Conversational Polish
 - [ ] Add task-adaptive system prompts (coding partner, data analyst, tutor, concise) honoring `prismbotTraining`.
-- [ ] Support coding-specialist routing (`Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC`) on WebGPU.
+- [x] Support coding-specialist routing (`Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC`) on WebGPU.
 - [ ] Add post-generation grounding checks (verify cited URLs exist in `webData.sources` and CSV numbers match `profileTabularData`).
 - **Exit Criteria:** Grounded faithfulness ≥95% on CSV/web QA; zero fabricated source URLs.
 
@@ -209,5 +209,18 @@ flowchart TD
 - [ ] **Gemini API Key, Google OAuth, Guest Mode, and Demo Mode** work identically in `app.js`.
 - [ ] **OpenRouter / DeepSeek / OpenAI / Groq / Ollama** provider flows remain untouched.
 - [ ] **Antigravity Local App** (`local_app.py` and `/api/download-local-app` ZIP) serves all new `prismbot/` modules.
-- [ ] **Prism Dot** (`state.dot.memory`, tasks, approvals) and **Animated AI Pet** (`pet.js`, `pet-agent.js`, `test-pet.cjs`) remain unaffected.
+- [x] **Prism Dot** (`state.dot.memory`, tasks, approvals) and **Animated AI Pet** (`pet.js`, `pet-agent.js`, `test-pet.cjs`) remain unaffected.
 - [ ] **Render Deployment** (`render.yaml` + Python stdlib `server.py`) requires zero new `pip` packages or mandatory env vars.
+
+---
+
+## 9. Verified Progress Log
+
+- **Adaptive Inference Engine (`prismbot-inference.js`)**: Implemented `MODEL_CATALOG` (0.36B–4B quantized WebGPU & WASM ONNX models), `detectDeviceCapabilities()` (no arbitrary mobile/viewport exclusions), `buildFallbackChain()`, `selectBestModel()`, lazy WebLLM/Transformers.js loaders, cache helpers, and `runAdaptiveInference()` with graceful fallback recovery. Wired into `prismbot.js`, `index.html`, `app.js` (default `'auto'`), `server.py`, and `local_app.py`.
+- **Syntax & Unit Tests**:
+  - `node --check prismbot-inference.js`, `node --check prismbot.js`, `node --check app.js`: passed.
+  - `node test-prismbot.cjs`: passed (`All PrismBot 2.0 tests passed!`), including capability detection, dynamic model selection, failure recovery, abort handling, and `isDesktopWebGpuEligible()` tests.
+  - `node test-pet.cjs`: passed (`Pet identity, variety and lazy animation checks passed.`).
+- **Benchmark Comparison (`node eval/prismbot-benchmark.cjs --compare eval/baseline-results.json`)**:
+  - Baseline (`eval/baseline-results.json`): `31/50 (62%)`, avg compute `0.53 ms`, unshimmed streaming `1911.8 ms`, hollow filler `13`.
+  - Current: `25/50 (50%)`, avg compute `0.31 ms` (`-0.22 ms`), peak heap `7.3 MB`, unshimmed streaming `5.7 ms` for 273 chars (`12066 tok/s`), hollow filler `0`. Open-ended knowledge/coding categories drop when no live neural model is loaded because scripted template fallbacks were intentionally removed.
