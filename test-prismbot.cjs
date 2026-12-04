@@ -422,5 +422,158 @@ async function ask(text, history = [], opts = {}) {
   assert.match(msgsGpu[1].thought, /Need exact product/);
   assert.match(msgsGpu[1].thought, /Got 391 from calc/);
 
+  // 21. Adaptive Inference Engine: Capability Detection (No Arbitrary Mobile Exclusions)
+  const PBI = require('./prismbot-inference.js');
+
+  const highDesktopCaps = await PBI.detectDeviceCapabilities({
+    hasWasm: true,
+    navigator: {
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      deviceMemory: 16,
+      hardwareConcurrency: 12,
+      storage: { estimate: async () => ({ quota: 10 * 1024 * 1024 * 1024, usage: 0 }) },
+      gpu: {
+        requestAdapter: async () => ({
+          features: new Set(['shader-f16']),
+          limits: { maxStorageBufferBindingSize: 1024 * 1024 * 1024 },
+        }),
+      },
+    },
+  });
+  assert.equal(highDesktopCaps.hasWebGpu, true);
+  assert.equal(highDesktopCaps.hasF16, true);
+  assert.equal(highDesktopCaps.tier, 'high');
+  assert.equal(highDesktopCaps.recommendedBackend, 'webgpu');
+
+  const mobileWebGpuCaps = await PBI.detectDeviceCapabilities({
+    hasWasm: true,
+    navigator: {
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile',
+      deviceMemory: 4,
+      hardwareConcurrency: 8,
+      storage: { estimate: async () => ({ quota: 4 * 1024 * 1024 * 1024, usage: 0 }) },
+      gpu: {
+        requestAdapter: async () => ({
+          features: new Set(['shader-f16']),
+          limits: { maxStorageBufferBindingSize: 512 * 1024 * 1024 },
+        }),
+      },
+    },
+  });
+  assert.equal(mobileWebGpuCaps.hasWebGpu, true);
+  assert.equal(mobileWebGpuCaps.tier, 'mid');
+
+  const noF16Caps = await PBI.detectDeviceCapabilities({
+    hasWasm: true,
+    navigator: {
+      deviceMemory: 8,
+      hardwareConcurrency: 4,
+      storage: { estimate: async () => ({ quota: 4 * 1024 * 1024 * 1024, usage: 0 }) },
+      gpu: {
+        requestAdapter: async () => ({
+          features: new Set([]),
+          limits: { maxStorageBufferBindingSize: 256 * 1024 * 1024 },
+        }),
+      },
+    },
+  });
+  assert.equal(noF16Caps.hasWebGpu, true);
+  assert.equal(noF16Caps.hasF16, false);
+  assert.equal(noF16Caps.tier, 'lite');
+
+  const wasmOnlyCaps = await PBI.detectDeviceCapabilities({
+    hasWasm: true,
+    navigator: {
+      deviceMemory: 2,
+      hardwareConcurrency: 4,
+      storage: { estimate: async () => ({ quota: 2 * 1024 * 1024 * 1024, usage: 0 }) },
+    },
+  });
+  assert.equal(wasmOnlyCaps.hasWebGpu, false);
+  assert.equal(wasmOnlyCaps.hasWasm, true);
+  assert.equal(wasmOnlyCaps.tier, 'wasm');
+  assert.equal(wasmOnlyCaps.recommendedBackend, 'wasm');
+
+  // 22. Dynamic Model Selection Across Tiers & Task Types
+  const highModel = PBI.selectBestModel(highDesktopCaps, { preferredModel: 'auto', taskType: 'general' });
+  assert.equal(highModel.id, 'Qwen3-4B-q4f16_1-MLC');
+
+  const mobileCoding = PBI.selectBestModel(mobileWebGpuCaps, { preferredModel: 'auto', taskType: 'coding' });
+  assert.equal(mobileCoding.id, 'Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC');
+
+  const mobileReasoning = PBI.selectBestModel(mobileWebGpuCaps, { preferredModel: 'auto', taskType: 'reasoning' });
+  assert.equal(mobileReasoning.id, 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC');
+
+  const liteModel = PBI.selectBestModel(noF16Caps, { preferredModel: 'auto', taskType: 'general' });
+  assert.equal(liteModel.id, 'Qwen2.5-0.5B-Instruct-q4f32_1-MLC');
+
+  const wasmModel = PBI.selectBestModel(wasmOnlyCaps, { preferredModel: 'auto', taskType: 'general' });
+  assert.equal(wasmModel.id, 'onnx-community/Qwen2.5-0.5B-Instruct');
+
+  const explicitModel = PBI.selectBestModel(mobileWebGpuCaps, { preferredModel: 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC' });
+  assert.equal(explicitModel.id, 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC');
+
+  // 23. Graceful Failure Recovery & Clean Abort in runAdaptiveInference
+  const attemptedModels = [];
+  const recoveryResult = await PBI.runAdaptiveInference({
+    messages: [{ role: 'user', content: 'Hello' }],
+    capabilities: mobileWebGpuCaps,
+    preferredModel: 'auto',
+    taskType: 'general',
+    loaders: {
+      importWebLlm: async () => ({
+        CreateMLCEngine: async (modelId) => {
+          attemptedModels.push(modelId);
+          if (attemptedModels.length === 1) {
+            throw new Error('Out of GPU memory');
+          }
+          return {
+            chat: {
+              completions: {
+                async create() {
+                  return (async function* () {
+                    yield { choices: [{ delta: { content: 'Recovered on fallback!' } }] };
+                  })();
+                },
+              },
+            },
+          };
+        },
+      }),
+    },
+  });
+  assert.equal(recoveryResult.ok, true);
+  assert.equal(attemptedModels.length, 2);
+  assert.equal(recoveryResult.errors.length, 1);
+  assert.match(recoveryResult.errors[0].error, /Out of GPU memory/);
+  assert.equal(recoveryResult.text, 'Recovered on fallback!');
+  await PBI.unload();
+
+  const abortedResult = await PBI.runAdaptiveInference({
+    messages: [{ role: 'user', content: 'Hello' }],
+    capabilities: mobileWebGpuCaps,
+    signal: { aborted: true },
+  });
+  assert.equal(abortedResult.ok, false);
+  assert.equal(abortedResult.aborted, true);
+
+  // 24. PrismBot.isDesktopWebGpuEligible() Respects navigator.gpu Without Mobile Exclusion
+  const origNavDesc = Object.getOwnPropertyDescriptor(global, 'navigator');
+  Object.defineProperty(global, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)', gpu: {} },
+  });
+  assert.equal(PB.isDesktopWebGpuEligible(), true);
+  Object.defineProperty(global, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+  });
+  assert.equal(PB.isDesktopWebGpuEligible(), false);
+  if (origNavDesc) {
+    Object.defineProperty(global, 'navigator', origNavDesc);
+  } else {
+    delete global.navigator;
+  }
+
   console.log('All PrismBot 2.0 tests passed!');
 })();
