@@ -20,6 +20,7 @@ global.fetch = async () => ({
 });
 
 require('./prismbot-router.js');
+require('./prismbot-reasoning.js');
 require('./prismbot.js');
 const PB = global.window.PrismBot;
 
@@ -674,6 +675,117 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(fetchCalls, 1); // Only 1 server LLM attempt, 0 wasted web search calls
 
   global.fetch = savedFetch;
+
+  // 28. Adaptive Reasoning Budgets (Fast / Balanced / Deep)
+  const PBReas = require('./prismbot-reasoning.js');
+  const trivialCasualRoute = { intent: 'casual', complexity: 'trivial', skipModel: false };
+  const hardReasoningRoute = { intent: 'reasoning', complexity: 'high', skipModel: false };
+
+  const fastBudget = PBReas.computeReasoningBudget(hardReasoningRoute, 'fast');
+  assert.equal(fastBudget.effectiveMode, 'fast');
+  assert.equal(fastBudget.decompose, false);
+  assert.equal(fastBudget.verify, false);
+
+  const balancedSimple = PBReas.computeReasoningBudget(trivialCasualRoute, 'balanced');
+  assert.equal(balancedSimple.effectiveMode, 'fast');
+  assert.equal(balancedSimple.decompose, false);
+
+  const balancedHard = PBReas.computeReasoningBudget(hardReasoningRoute, 'balanced');
+  assert.equal(balancedHard.effectiveMode, 'deep');
+  assert.equal(balancedHard.decompose, true);
+  assert.equal(balancedHard.verify, true);
+
+  const deepCasual = PBReas.computeReasoningBudget(trivialCasualRoute, 'deep');
+  assert.equal(deepCasual.effectiveMode, 'fast');
+  const deepHard = PBReas.computeReasoningBudget(hardReasoningRoute, 'deep');
+  assert.equal(deepHard.effectiveMode, 'deep');
+  assert.equal(deepHard.maxTurns, 4);
+
+  // 29. Problem Decomposition & Private Trace Sanitization
+  const multiPartPlan = PBReas.planReasoning({
+    userText: '1) Implement binary search in JS. 2) Explain its time complexity and edge cases.',
+    route: { intent: 'coding', complexity: 'high', skipModel: false },
+    mode: 'balanced',
+  });
+  assert.equal(multiPartPlan.decomposition.shouldDecompose, true);
+  assert.equal(multiPartPlan.decomposition.subproblems.length, 2);
+
+  const simplePlan = PBReas.planReasoning({
+    userText: 'hey there!',
+    route: trivialCasualRoute,
+    mode: 'balanced',
+  });
+  assert.equal(simplePlan.decomposition.shouldDecompose, false);
+
+  const sanitized = PBReas.sanitizePublicAnswer('<think>secret scratchpad</think>Here is the clear answer.<think>trailing');
+  assert.equal(sanitized, 'Here is the clear answer.');
+
+  // 30. Selective Answer Verification
+  const cleanVerify = PBReas.verifyAnswer({
+    userText: 'What is 17 * 23?',
+    answer: '17 × 23 is **391**.',
+    localTools: [{ tool: 'Calculator', result: '391' }],
+  });
+  assert.equal(cleanVerify.passed, true);
+  assert.equal(cleanVerify.needsRevision, false);
+
+  const badFenceVerify = PBReas.verifyAnswer({
+    userText: 'Write a JS function',
+    answer: '```js\nfunction add(a, b) { return a + b; }',
+  });
+  assert.equal(badFenceVerify.needsRevision, true);
+  assert.equal(badFenceVerify.issues[0].code, 'unclosed-code-fence');
+
+  const badUrlVerify = PBReas.verifyAnswer({
+    userText: 'Who is CEO?',
+    answer: 'According to https://fabricated.example.com/fake, it is Jane.',
+    webData: { sources: [{ title: 'Official', uri: 'https://official.example.com' }] },
+  });
+  assert.equal(badUrlVerify.needsRevision, true);
+  assert.equal(badUrlVerify.issues[0].code, 'fabricated-url');
+
+  // 31. End-to-End Selective Revision & Private Trace Stripping in Mocked WebGPU Stream
+  let revTurns = 0;
+  const mockRevisionEngine = {
+    chat: {
+      completions: {
+        async create() {
+          revTurns++;
+          const chunks =
+            revTurns === 1
+              ? ['<think>private trace</think>```js\nconst sq = (x) => x * x;']
+              : ['<think>fixed fence</think>```js\nconst sq = (x) => x * x;\n```'];
+          return (async function* () {
+            for (const c of chunks) {
+              yield { choices: [{ delta: { content: c } }] };
+            }
+          })();
+        },
+      },
+    },
+  };
+  const msgsRev = [
+    { id: 'u-rev', role: 'user', text: 'Write a JS square function and explain edge cases', attachments: [] },
+    { id: 'a-rev', role: 'assistant', text: '', thought: '' },
+  ];
+  await PB.runChatStream({
+    chat: { messages: msgsRev },
+    assistantMsg: msgsRev[1],
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: true,
+      settings: { prismbotThinkingMode: 'deep', prismbotWebGpuModel: 'auto' },
+      dotMemory: [],
+      webLlmEngine: mockRevisionEngine,
+      appendThoughtChunk(m, t) { m.thought += t; },
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(revTurns, 2);
+  assert.equal(msgsRev[1].text.includes('<think>'), false);
+  assert.equal(msgsRev[1].text, '```js\nconst sq = (x) => x * x;\n```');
 
   console.log('All PrismBot 2.0 tests passed!');
 })();
