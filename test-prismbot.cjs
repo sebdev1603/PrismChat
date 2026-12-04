@@ -144,7 +144,7 @@ async function ask(text, history = [], opts = {}) {
   const tOpenStart = performance.now();
   const rOpen = await ask('Explain how React hooks work');
   const tOpenMs = performance.now() - tOpenStart;
-  assert.match(rOpen.assistantMsg.text, /No local or server language model is currently active/i);
+  assert.match(rOpen.assistantMsg.text, /No browser language model is active/i);
   assert.ok(!rOpen.assistantMsg.text.includes('Thinking Through:'));
   assert.ok(tOpenMs < 50, `Expected instant tool/status response without fake streaming delay, got ${tOpenMs}ms`);
 
@@ -169,41 +169,17 @@ async function ask(text, history = [], opts = {}) {
   const rExplicitNav = await ask('go to https://example.com', [], { internet: false });
   assert.equal(rExplicitNav.assistantMsg.text.match(/currently unchecked/g)?.length, 1);
 
-  // 8. Mocked Server SSE Stream with Agentic Tool Call (<tool name="calc">...</tool>)
-  let callNum = 0;
+  // Open-ended conversations stay local when the browser has no loaded model.
+  const attemptedUrls = [];
   const origFetch = global.fetch;
-  global.fetch = async (url) => {
-    if (url === '/api/prismbot/chat') {
-      callNum++;
-      const sse =
-        callNum === 1
-          ? 'data: {"meta":{"brain":"server","model":"mock-7b"}}\n\ndata: {"text":"<tool name=\\"calc\\">12 * 12</tool>"}\n\n'
-          : 'data: {"meta":{"brain":"server","model":"mock-7b"}}\n\ndata: {"text":"The answer is 144."}\n\n';
-      const bytes = new TextEncoder().encode(sse);
-      let read = false;
-      return {
-        ok: true,
-        headers: { get: () => 'text/event-stream' },
-        body: {
-          getReader() {
-            return {
-              async read() {
-                if (read) return { done: true };
-                read = true;
-                return { done: false, value: bytes };
-              },
-            };
-          },
-        },
-      };
-    }
-    return { ok: false, headers: { get: () => 'application/json' }, json: async () => ({}) };
-  };
-  const rSse = await ask('Compute 12 times 12');
-  global.fetch = origFetch;
-  assert.equal(callNum, 2);
-  assert.equal(rSse.assistantMsg.prismbotBrain, 'server');
-  assert.equal(rSse.assistantMsg.text, 'The answer is 144.');
+  global.fetch = async (url) => { attemptedUrls.push(url); throw Error('Unexpected network access'); };
+  try {
+    const offline = await ask('Explain how a bicycle balances while turning.');
+    assert.match(offline.assistantMsg.text, /No browser language model is active/);
+    assert.deepEqual(attemptedUrls, []);
+  } finally {
+    global.fetch = origFetch;
+  }
 
   // 9. Deep CSV Chart Recommendation (Time-series -> Line Chart)
   const tsCsv = [
@@ -676,7 +652,7 @@ async function ask(text, history = [], opts = {}) {
   const casualInternetRes = await ask('hey there!', [], { internet: true });
   assert.equal(casualInternetRes.assistantMsg.prismbotRoute.intent, 'casual');
   assert.equal(casualInternetRes.assistantMsg.prismbotRoute.needsWebSearch, false);
-  assert.equal(fetchCalls, 1); // Only 1 server LLM attempt, 0 wasted web search calls
+  assert.equal(fetchCalls, 0);
 
   global.fetch = savedFetch;
 

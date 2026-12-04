@@ -226,7 +226,6 @@
     authMode: null, // 'guest' | 'google' | 'apikey' | 'antigravity' | 'demo'
     isLocalApp: false,
     guestLive: false,
-    prismbotLive: false,
     antigravityStatus: null,
     unlockedPaidWeb: false,
     accessToken: null,
@@ -514,7 +513,6 @@
         const cfg = await res.json();
         state.isLocalApp = Boolean(cfg.localApp);
         state.guestLive = Boolean(cfg.guestLive);
-        state.prismbotLive = Boolean(cfg.prismbotLive);
         state.antigravityStatus = cfg.antigravity || null;
         if (cfg.googleClientId && !state.googleClientId) {
           state.googleClientId = cfg.googleClientId;
@@ -2891,22 +2889,10 @@
         assistantMsg,
         signal: state.abortController.signal,
         runtime: {
-          authMode: state.authMode,
-          guestLive: state.guestLive,
-          apiKey: state.apiKey,
-          accessToken: state.accessToken,
-          gcpProjectId: state.gcpProjectId,
-          openaiProvider: state.openaiProvider,
-          openaiBaseUrl: state.openaiBaseUrl,
-          openaiApiKey: state.openaiApiKey,
           useSearchGrounding: state.useSearchGrounding,
           showThinking: state.showThinking,
           settings: state.settings,
           dotMemory: state.dot.memory,
-          OPENAI_PROVIDERS,
-          GEMINI_API_BASE,
-          buildGeminiRequest,
-          buildEffectiveSystemPrompt,
           appendThoughtChunk,
           markThinkingDone,
           updateStreamingMessageDOM,
@@ -3747,10 +3733,7 @@
       els.prismbotThinkingMode.value = state.settings.prismbotThinkingMode || 'balanced';
     }
     if (els.prismbotServerStatus) {
-      els.prismbotServerStatus.className = `prismbot-status-pill${state.prismbotLive ? ' live' : ''}`;
-      els.prismbotServerStatus.textContent = state.prismbotLive
-        ? '● PrismBot Server Open-Weights: Active'
-        : '○ PrismBot Server Open-Weights: Built-in Fallback';
+      els.prismbotServerStatus.textContent = 'PrismBot runs on this device.';
     }
     renderPrismbotMemoryList();
     const webGpuEligible = Boolean(window.PrismBot?.isDesktopWebGpuEligible?.());

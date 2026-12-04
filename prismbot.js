@@ -3166,7 +3166,6 @@
     }
 
     const navIntent = detectNavigationIntent(userText);
-    await ensureDatasetPackLoaded();
     const datasetExemplars = retrieveDatasetExemplars(userText, 2);
 
     const routerApi = typeof window !== 'undefined' ? window.PrismBotRouter : null;
@@ -3350,20 +3349,6 @@
         }
       }
 
-      const serverOk = await streamServerOpenWeights({
-        chat,
-        assistantMsg,
-        signal,
-        runtime,
-        systemPrompt: groundedSystemPrompt,
-        logThought,
-        taskTier,
-        internetEnabled,
-      });
-      if (serverOk) {
-        runtime.markThinkingDone(assistantMsg);
-        return;
-      }
     }
 
     // 4. Verified Deterministic Tool / File / Web Outputs (no scripted templates or fake streaming)
@@ -3388,16 +3373,13 @@
     }
 
     if (sections.length === 0) {
-      sections.push(
-        `No local or server language model is currently active to generate an open-ended response for **"${userText.slice(0, 80)}${userText.length > 80 ? '…' : ''}"**.\n\n` +
-          'Enable **Desktop WebGPU (`DeepSeek-R1-Distill-Qwen`)** in **Settings** for full in-browser neural reasoning, or check **🌐 Internet** for live web search.'
-      );
+      sections.push('No browser language model is active. Enable a local model in Settings for open-ended questions. Calculations and file analysis are available now.');
     }
 
     emitImmediateText(sections.join('\n\n'));
   }
 
-  // -------------------- Desktop WebGPU & Server Open-Weights Agentic Pipeline --------------------
+  // -------------------- Browser inference --------------------
   let webLlmEngine = null;
   let webLlmModelId = '';
   let webLlmStatus = {
@@ -3454,7 +3436,6 @@
 
   // -------------------- Dataset Pack & Streaming <think> Parser --------------------
   let datasetPack = [];
-  let datasetPackAttempted = false;
 
   function loadDatasetPack(entries) {
     if (!Array.isArray(entries)) return 0;
@@ -3466,24 +3447,10 @@
         a: e.a.trim(),
         tags: Array.isArray(e.tags) ? e.tags : [],
       }));
-    datasetPackAttempted = true;
     return datasetPack.length;
   }
 
   function getDatasetPackCount() {
-    return datasetPack.length;
-  }
-
-  async function ensureDatasetPackLoaded() {
-    if (datasetPackAttempted || datasetPack.length > 0) return datasetPack.length;
-    datasetPackAttempted = true;
-    try {
-      const resp = await fetch('/prismbot-dataset-pack.json');
-      if (resp && resp.ok) {
-        const data = await resp.json();
-        return loadDatasetPack(data);
-      }
-    } catch {}
     return datasetPack.length;
   }
 
@@ -4066,117 +4033,6 @@
       return true;
     } catch (err) {
       logThought(`   Browser ONNX unavailable (${err?.message || err}), falling back...`);
-      return false;
-    }
-  }
-
-  async function streamServerOpenWeights({
-    chat,
-    assistantMsg,
-    signal,
-    runtime,
-    systemPrompt,
-    logThought,
-    taskTier = 'fast',
-    internetEnabled = false,
-  }) {
-    try {
-      const payloadMessages = (chat.messages || [])
-        .filter((m) => m && m.id !== assistantMsg.id)
-        .slice(-16)
-        .map((m) => ({
-          role: m.role === 'assistant' ? 'assistant' : 'user',
-          text: m.text || '',
-          attachments: m.role === 'user' ? m.attachments || [] : [],
-        }));
-
-      for (let turn = 0; turn < 3; turn++) {
-        const resp = await fetch('/api/prismbot/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify({
-            systemPrompt,
-            temperature: runtime.settings?.temperature ?? 0.6,
-            showThinking: Boolean(runtime.showThinking),
-            taskTier,
-            messages: payloadMessages,
-          }),
-        });
-
-        if (!resp.ok) return false;
-        const ct = (resp.headers.get('content-type') || '').toLowerCase();
-        if (ct.includes('application/json')) {
-          await resp.json().catch(() => ({}));
-          return false;
-        }
-
-        if (turn === 0) logThought('4. Streaming from PrismBot server open-weights model...');
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let streamError = '';
-        let turnText = '';
-
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line.startsWith('data:')) continue;
-            const payload = line.slice(5).trim();
-            if (!payload || payload === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(payload);
-              if (parsed.meta) {
-                assistantMsg.prismbotBrain = parsed.meta.brain || 'server';
-                assistantMsg.prismbotModel = parsed.meta.model || '';
-              }
-              if (parsed.thought) {
-                runtime.appendThoughtChunk(assistantMsg, parsed.thought);
-              }
-              if (parsed.text) {
-                turnText += parsed.text;
-                if (!turnText.trimStart().startsWith('<tool')) {
-                  if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
-                  assistantMsg.text = turnText;
-                  runtime.updateStreamingMessageDOM(assistantMsg);
-                }
-              }
-              if (parsed.error) {
-                streamError = parsed.error;
-              }
-            } catch {}
-          }
-        }
-
-        if (signal.aborted) return true;
-        const obs = turn < 2 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought) : null;
-        if (obs) {
-          assistantMsg.text = '';
-          runtime.updateStreamingMessageDOM(assistantMsg);
-          payloadMessages.push({ role: 'assistant', text: turnText, attachments: [] });
-          payloadMessages.push({ role: 'user', text: `Tool observation:\n${obs}\n\nNow write your final answer with citations where appropriate.`, attachments: [] });
-          continue;
-        }
-
-        if (turnText.trim()) {
-          assistantMsg.text = turnText;
-          runtime.updateStreamingMessageDOM(assistantMsg);
-          return true;
-        }
-        if (streamError) {
-          logThought(`   Server model error (${streamError}), using built-in fallback...`);
-        }
-        return false;
-      }
-      return Boolean(assistantMsg.text.trim());
-    } catch (err) {
-      if (signal.aborted) return true;
-      logThought(`   Server open-weights unavailable (${err?.message || err}), using built-in fallback...`);
       return false;
     }
   }
