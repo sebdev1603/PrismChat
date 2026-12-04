@@ -40,6 +40,7 @@ LOCAL_BUNDLE_FILES = [
     "index.html",
     "styles.css",
     "pet.js",
+    "pet-agent.js",
     "app.js",
     "launch-local.bat",
     "launch-local.sh",
@@ -83,7 +84,7 @@ def build_local_app_zip(root_dir=ROOT_DIR):
 class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         if urllib.parse.urlsplit(self.path).path not in {
-            "/", "/index.html", "/app.js", "/styles.css", "/pet.js"
+            "/", "/index.html", "/app.js", "/styles.css", "/pet.js", "/pet-agent.js"
         }:
             self.send_error(404)
             return None
@@ -196,7 +197,7 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
             "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
         }).encode("utf-8")
 
-        for img_model in ("gemini-3.5-flash-image", "gemini-2.5-flash-image"):
+        for img_model in ("gemini-2.5-flash-image", "gemini-3.5-flash-image", "gemini-2.0-flash-exp-image-generation"):
             url = (
                 f"{GEMINI_API_BASE}/models/{urllib.parse.quote(img_model)}"
                 f":generateContent?key={urllib.parse.quote(guest_key)}"
@@ -455,7 +456,7 @@ class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
             if not contents:
                 contents = [{"role": "user", "parts": [{"text": "Hello"}]}]
 
-            gen_cfg = {"temperature": 0.7, "maxOutputTokens": 1024}
+            gen_cfg = {"temperature": 0.7, "maxOutputTokens": 4096}
             if show_thinking:
                 gen_cfg["thinkingConfig"] = {"includeThoughts": True}
 

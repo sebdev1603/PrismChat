@@ -156,14 +156,15 @@
   function sanitizeSvgMarkup(rawSvg) {
     if (typeof rawSvg !== 'string') return '';
     const trimmed = rawSvg.trim();
-    if (!trimmed || !/<svg[\s>]/i.test(trimmed) || trimmed.length > 16000) return '';
+    if (!trimmed || !/<svg[\s>]/i.test(trimmed) || trimmed.length > 40000) return '';
     let clean = trimmed
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
       .replace(/<iframe[\s\S]*?(?:\/>|<\/iframe>)/gi, '')
       .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
       .replace(/javascript\s*:/gi, '')
-      .replace(/(?:xlink:)?href\s*=\s*(?:"https?:\/\/[^"]*"|'https?:\/\/[^']*')/gi, '');
+      .replace(/(?:xlink:)?href\s*=\s*(?:"https?:\/\/[^"]*"|'https?:\/\/[^']*')/gi, '')
+      .replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
     if (!/<svg[\s>]/i.test(clean) || !/<\/svg>/i.test(clean)) return '';
     clean = clean.replace(/<svg\b([^>]*)>/i, (_, attrs) => {
       let nextAttrs = attrs || '';
@@ -204,7 +205,7 @@
     const spriteDataUrl =
       typeof raw.spriteDataUrl === 'string' &&
       raw.spriteDataUrl.startsWith('data:image/') &&
-      raw.spriteDataUrl.length <= 95000
+      raw.spriteDataUrl.length <= 350000
         ? raw.spriteDataUrl
         : '';
     const svgMarkup = sanitizeSvgMarkup(raw.svgMarkup || '');
@@ -268,6 +269,64 @@
     return '';
   }
 
+  function extractArticulatedLayers(svgMarkup) {
+    if (!svgMarkup || !/data-part\s*=\s*["']/i.test(svgMarkup)) return null;
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(svgMarkup, 'image/svg+xml');
+      const root = doc.documentElement;
+      if (!root || root.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) {
+        return null;
+      }
+      const partGroups = Array.from(root.children).filter(
+        (el) => el.nodeType === 1 && el.getAttribute('data-part')
+      );
+      if (partGroups.length < 2) return null;
+
+      const viewBox = root.getAttribute('viewBox') || '0 0 128 128';
+      const defsNodes = Array.from(root.children).filter(
+        (el) => el.nodeType === 1 && el.nodeName.toLowerCase() === 'defs'
+      );
+      const defsMarkup = defsNodes.map((d) => new XMLSerializer().serializeToString(d)).join('');
+
+      const buckets = { back: [], legs: [], body: [], head: [] };
+      const serializer = new XMLSerializer();
+      Array.from(root.children).forEach((el) => {
+        if (el.nodeType !== 1 || el.nodeName.toLowerCase() === 'defs') return;
+        const part = (el.getAttribute('data-part') || 'body').toLowerCase();
+        const xml = serializer.serializeToString(el);
+        if (part === 'tail' || part === 'wings') buckets.back.push(xml);
+        else if (part === 'legs') buckets.legs.push(xml);
+        else if (part === 'head' || part === 'eyes' || part === 'accessory') buckets.head.push(xml);
+        else buckets.body.push(xml);
+      });
+
+      const layerUrls = {};
+      Object.entries(buckets).forEach(([k, items]) => {
+        if (items.length > 0) {
+          const layerSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">${defsMarkup}${items.join('')}</svg>`;
+          layerUrls[k] = svgToDataUrl(layerSvg);
+        }
+      });
+      return Object.keys(layerUrls).length >= 2 ? layerUrls : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function loadImageUrl(url) {
+    return new Promise((resolve) => {
+      if (!url) {
+        resolve(null);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+  }
+
   function preloadPetSprite(spec) {
     const url = resolveSpriteSource(spec);
     if (!url || spriteImageCache.has(url)) {
@@ -275,7 +334,7 @@
     }
     return new Promise((resolve) => {
       const img = new Image();
-      img.onload = () => {
+      img.onload = async () => {
         try {
           const probe = document.createElement('canvas');
           probe.width = 16;
@@ -287,6 +346,21 @@
           img._hasTransparentBg = cornerOffsets.some((off) => d[off + 3] < 220);
         } catch {
           img._hasTransparentBg = true;
+        }
+        if (spec.svgMarkup && !spec.spriteDataUrl) {
+          const layerUrls = extractArticulatedLayers(spec.svgMarkup);
+          if (layerUrls) {
+            const loaded = {};
+            await Promise.all(
+              Object.entries(layerUrls).map(async ([k, u]) => {
+                const lImg = await loadImageUrl(u);
+                if (lImg) loaded[k] = lImg;
+              })
+            );
+            if (Object.keys(loaded).length >= 2) {
+              img._layers = loaded;
+            }
+          }
         }
         spriteImageCache.set(url, img);
         resolve();
@@ -627,7 +701,12 @@
     ctx.translate(-32 * SCALE, -38 * SCALE);
 
     if (hasSprite) {
-      drawSpriteBody(ctx, spriteImageCache.get(spriteKey), spec);
+      const spriteImg = spriteImageCache.get(spriteKey);
+      if (spriteImg._layers) {
+        drawArticulatedSpriteLayers(ctx, spriteImg._layers, spec, animState, t);
+      } else {
+        drawSpriteBody(ctx, spriteImg, spec);
+      }
       if (spec.accessory && spec.accessory !== 'none') {
         ctx.save();
         ctx.scale(SCALE, SCALE);
@@ -662,6 +741,28 @@
 
     // Floating overlays
     drawStateEffects(ctx, spec, animState, frameIdx, t);
+  }
+
+  function drawArticulatedSpriteLayers(ctx, layers, spec, animState, t) {
+    const drawLayer = (img, dx = 0, dy = 0, rot = 0) => {
+      if (!img) return;
+      ctx.save();
+      ctx.translate(64 + dx, 64 + dy);
+      if (rot) ctx.rotate(rot);
+      ctx.translate(-64, -64);
+      drawSpriteBody(ctx, img, spec);
+      ctx.restore();
+    };
+
+    const backWag = animState === 'happy' ? Math.sin(t * 2) * 0.14 : Math.sin(t) * 0.06;
+    const legLift = animState === 'walk' ? Math.sin(t * 2) * 3.5 : 0;
+    const headNod = animState === 'talk' ? Math.sin(t * 2) * 2.2 : animState === 'think' ? 1.2 : 0;
+    const headTilt = animState === 'think' ? -0.07 : animState === 'happy' ? Math.sin(t * 2) * 0.05 : 0;
+
+    drawLayer(layers.back, 0, Math.sin(t) * 0.8, backWag);
+    drawLayer(layers.legs, animState === 'walk' ? Math.cos(t * 2) * 1.8 : 0, Math.min(0, legLift), 0);
+    drawLayer(layers.body, 0, Math.sin(t) * 0.6, 0);
+    drawLayer(layers.head, 0, headNod, headTilt);
   }
 
   function drawSpriteBody(ctx, img, spec) {

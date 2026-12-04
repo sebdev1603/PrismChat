@@ -743,7 +743,7 @@
             <div class="pet-form-col">
               <div class="pet-ai-creator">
                 <div class="pet-ai-header">
-                  <label for="pet-ai-prompt-input" style="margin-bottom: 0; font-weight: 600;">✨ AI Pet Generator</label>
+                  <label for="pet-ai-prompt-input" style="margin-bottom: 0; font-weight: 600;">✨ AI Pet Designer Agent</label>
                   <select id="pet-ai-style-select" class="pet-ai-style-select" aria-label="Character visual style">
                     <option value="accurate">Realistic / Faithful</option>
                     <option value="illustrated">Illustrated / Anime</option>
@@ -777,6 +777,11 @@
                   <button type="button" id="pet-ai-generate-btn" class="btn-primary">✨ Generate Pet</button>
                 </div>
                 <div role="status" id="pet-ai-status" class="pet-ai-status hidden"></div>
+                <div id="pet-agent-steps" class="pet-agent-steps hidden" aria-live="polite"></div>
+                <div id="pet-refine-row" class="pet-refine-row hidden">
+                  <input type="text" id="pet-refine-input" placeholder="Refine this pet... e.g. 'add a red scarf', 'bigger ears', 'match photo colors'" />
+                  <button type="button" id="pet-refine-btn" class="btn-secondary">Refine</button>
+                </div>
               </div>
 
               <div class="form-group">
@@ -866,6 +871,7 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="pet.js"></script>
+  <script src="pet-agent.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

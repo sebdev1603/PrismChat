@@ -44,6 +44,7 @@ LOCAL_BUNDLE_FILES = [
     "index.html",
     "styles.css",
     "pet.js",
+    "pet-agent.js",
     "app.js",
     "launch-local.bat",
     "launch-local.sh",

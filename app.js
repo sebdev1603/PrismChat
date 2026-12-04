@@ -273,7 +273,9 @@
       studioAnim: 'idle',
       uploadedGifUrl: '',
       studioAttachment: null,
+      pictureMode: 'transform',
       studioGenerated: null,
+      lastAgentSpec: null,
       isGeneratingPet: false,
     },
     theme: localStorage.getItem('prismchat_theme') || 'dark',
@@ -387,6 +389,10 @@
     petAiGenerateBtn: $('pet-ai-generate-btn'),
     petAiAttachmentPreview: $('pet-ai-attachment-preview'),
     petAiStatus: $('pet-ai-status'),
+    petAgentSteps: $('pet-agent-steps'),
+    petRefineRow: $('pet-refine-row'),
+    petRefineInput: $('pet-refine-input'),
+    petRefineBtn: $('pet-refine-btn'),
     petPreviewGif: $('pet-preview-gif'),
     petStudioAnimPills: $('pet-studio-anim-pills'),
     petDownloadGifBtn: $('pet-download-gif-btn'),
@@ -894,13 +900,30 @@
       if (file) handlePetStudioAttachment(file);
       e.target.value = '';
     });
-    els.petAiGenerateBtn.addEventListener('click', generatePetFromStudioPrompt);
+    els.petAiGenerateBtn.addEventListener('click', () => generatePetFromStudioPrompt(''));
     els.petAiPromptInput.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
-        generatePetFromStudioPrompt();
+        generatePetFromStudioPrompt('');
       }
     });
+    if (els.petRefineBtn && els.petRefineInput) {
+      els.petRefineBtn.addEventListener('click', () => {
+        const note = els.petRefineInput.value.trim();
+        if (!note) {
+          showToast('Enter a refinement instruction first');
+          els.petRefineInput.focus();
+          return;
+        }
+        generatePetFromStudioPrompt(note);
+      });
+      els.petRefineInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          els.petRefineBtn.click();
+        }
+      });
+    }
     els.petGifUpload.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -3600,7 +3623,7 @@
         'name, species (any short label describing what it is), styleMode ("accurate" for realistic/detailed/faithful artwork, or "stylized" for cute cartoon), ' +
         'emoji (optional), primaryColor (hex), secondaryColor (hex), accentColor (hex), eyeStyle (cute, happy, visor, starry, sleepy), ' +
         'accessory (none, hat, headphones, crown, bow, halo, glasses), personality (short description), addFace (boolean — set false for realistic/accurate artwork or SVG portraits that already depict their own features), ' +
-        'and EITHER svgMarkup (preferred for realistic/accurate style: a crisp, detailed, gradient-shaded single-line SVG string using single quotes for all XML attributes, e.g. `<svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 128 128\'>...</svg>`, with linearGradient/radialGradient lighting and realistic proportions) ' +
+        'and EITHER svgMarkup (preferred for realistic/accurate style: a crisp, detailed, gradient-shaded single-line SVG string using single quotes for all XML attributes, e.g. `<svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 128 128\'>...</svg>`, organized into semantic `<g data-part=\'tail|wings|legs|body|arms|head|eyes|accessory\'>` groups for articulated animation) ' +
         'OR shapes (for stylized/cartoony style: an array of 2D primitives in 0..64 coords with optional part tags and faceY). ' +
         'PrismChat will automatically animate your artwork into looping Idle, Walk, Talk, Think, and Happy GIFs!'
     );
@@ -4765,7 +4788,7 @@
         const imgData = wCtx.getImageData(0, 0, W, W);
         const px = imgData.data;
 
-        // Smart corner flood-fill background removal for solid/studio backdrops
+        // Smart corner flood-fill background removal for solid/studio backdrops (skip if image already has alpha)
         if (removeBg && dw >= 8 && dh >= 8) {
           const x0 = dx;
           const y0 = dy;
@@ -4777,7 +4800,15 @@
             (y1 * W + x0) * 4,
             (y1 * W + x1) * 4,
           ];
-          const allOpaque = corners.every((o) => px[o + 3] >= 220);
+          let borderTransparent = 0;
+          let borderTotal = 0;
+          for (let x = x0; x <= x1; x++) {
+            borderTotal += 2;
+            if (px[(y0 * W + x) * 4 + 3] < 200) borderTransparent++;
+            if (px[(y1 * W + x) * 4 + 3] < 200) borderTransparent++;
+          }
+          const hasExistingAlpha = borderTransparent > borderTotal * 0.25;
+          const allOpaque = !hasExistingAlpha && corners.every((o) => px[o + 3] >= 220);
           if (allOpaque) {
             const avgR = corners.reduce((acc, o) => acc + px[o], 0) / 4;
             const avgG = corners.reduce((acc, o) => acc + px[o + 1], 0) / 4;
@@ -4872,8 +4903,8 @@
         spCtx.drawImage(workCanvas, sx, sy, sw, sh, fX, fY, fW, fH);
 
         let spriteDataUrl = spriteCanvas.toDataURL('image/png');
-        if (spriteDataUrl.length > 92000) {
-          spriteDataUrl = spriteCanvas.toDataURL('image/webp', 0.88);
+        if (spriteDataUrl.length > 320000) {
+          spriteDataUrl = spriteCanvas.toDataURL('image/webp', 0.9);
         }
 
         // Extract 3 dominant foreground colors from cropped sprite
@@ -5006,11 +5037,22 @@
     info.appendChild(nameEl);
 
     if (att.isImage) {
-      const refHint = document.createElement('div');
-      refHint.className = 'pet-sprite-toggle';
-      refHint.style.cursor = 'default';
-      refHint.textContent = 'Reference for the silhouette, colours and markings';
-      info.appendChild(refHint);
+      const modeRow = document.createElement('div');
+      modeRow.className = 'pet-pic-mode-row';
+      const modeSelect = document.createElement('select');
+      modeSelect.className = 'pet-pic-mode-select';
+      modeSelect.setAttribute('aria-label', 'Reference image mode');
+      modeSelect.innerHTML =
+        '<option value="transform">AI Transform (redesign subject)</option>' +
+        '<option value="photo">Animate Photo Cutout (keep original image)</option>';
+      modeSelect.value = state.pet.pictureMode || 'transform';
+      modeSelect.addEventListener('change', (e) => {
+        e.stopPropagation();
+        state.pet.pictureMode = modeSelect.value;
+      });
+      modeSelect.addEventListener('click', (e) => e.stopPropagation());
+      modeRow.appendChild(modeSelect);
+      info.appendChild(modeRow);
     }
     els.petAiAttachmentPreview.appendChild(info);
 
@@ -5145,366 +5187,115 @@
     return collected;
   }
 
-  async function generateAiPetImage(promptText, styleMode, att) {
-    const styleDescriptions = {
-      accurate: 'Photorealistic, lifelike studio character portrait with realistic textures, anatomy, and natural lighting',
-      illustrated: 'High-detail anime and digital character illustration with expressive clean linework and rich shading',
-      render3d: 'Clean stylized 3D character render with soft global illumination, tactile materials, and studio rim light',
-      pixel: 'Crisp 32-bit pixel art character sprite with clean pixel silhouette and vivid shading',
-      stylized: 'Handcrafted animated companion sprite, expressive pose, readable silhouette, soft shading and distinctive subject-specific details',
-    };
-    const styleDesc = styleDescriptions[styleMode] || styleDescriptions.accurate;
-    const baseReq =
-      promptText ||
-      (att?.isImage
-        ? 'Transform the subject of the attached reference picture into a standalone expressive companion character.'
-        : 'Create a charming standalone companion character.');
-
-    let imagePrompt =
-      `Create an isolated single centered full-body character on a solid pure white #FFFFFF background, clean edges, no text, no watermark, no border, no frame.\n` +
-      `Style: ${styleDesc}.\n` +
-      `Character request: ${baseReq}`;
-
-    if (att?.isImage && att.dataBase64) {
-      imagePrompt +=
-        '\nReference picture attached: faithfully preserve the subject identity, face/features, markings, key colors, and vibe from the attached picture while adapting it to the style and prompt above.';
-    }
-
-    try {
-      if (state.authMode === 'apikey' || state.authMode === 'google') {
-        const imgModels = ['gemini-3.5-flash-image', 'gemini-2.5-flash-image'];
-        for (const imgModel of imgModels) {
-          const endpoint = `${GEMINI_API_BASE}/models/${encodeURIComponent(imgModel)}:generateContent`;
-          const { url, headers } = buildGeminiRequest(endpoint);
-          const parts = [];
-          if (att?.isImage && att.dataBase64 && att.mimeType) {
-            parts.push({ inlineData: { mimeType: att.mimeType, data: att.dataBase64 } });
-          }
-          parts.push({ text: imagePrompt });
-
-          const resp = await fetch(url, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts }],
-              generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
-            }),
-          });
-          if (!resp.ok) continue;
-          const data = await resp.json();
-          const resParts = data.candidates?.[0]?.content?.parts || [];
-          const imgPart = resParts.find((p) => (p.inlineData && p.inlineData.data) || (p.inline_data && p.inline_data.data));
-          const blob = imgPart?.inlineData || imgPart?.inline_data;
-          if (blob?.data) {
-            const mime = blob.mimeType || blob.mime_type || 'image/png';
-            const rawImgDataUrl = `data:${mime};base64,${blob.data}`;
-            const processed = await analyzeImageAttachment(rawImgDataUrl, true, true);
-            if (processed?.spriteDataUrl) {
-              return { ...processed, modelUsed: imgModel };
-            }
-          }
-        }
-      } else if (state.authMode === 'guest') {
-        const resp = await fetch('/api/guest/pet-image', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: imagePrompt,
-            styleMode,
-            attachment: att?.isImage && att.dataBase64 ? { mimeType: att.mimeType, dataBase64: att.dataBase64 } : null,
-          }),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data.imageDataUrl) {
-            const processed = await analyzeImageAttachment(data.imageDataUrl, true, true);
-            if (processed?.spriteDataUrl) {
-              return { ...processed, modelUsed: data.model || 'guest-image' };
-            }
-          }
-        }
-      }
-    } catch {
-      // Graceful fallback handled by caller
-    }
-    return null;
+  function renderAgentStepProgress(stepState) {
+    if (!els.petAgentSteps) return;
+    const labels = [
+      ['vision', '1. Inspect reference image'],
+      ['blueprint', '2. Design character blueprint'],
+      ['artwork', '3. Generate character artwork'],
+      ['verify', '4. Verify & animate'],
+    ];
+    els.petAgentSteps.classList.remove('hidden');
+    els.petAgentSteps.innerHTML = '';
+    labels.forEach(([id, title]) => {
+      const info = stepState[id] || { status: 'pending', detail: '' };
+      const row = document.createElement('div');
+      row.className = `pet-agent-step ${info.status}`;
+      const icon = document.createElement('span');
+      icon.className = 'pet-agent-step-icon';
+      icon.textContent =
+        info.status === 'done'
+          ? '✓'
+          : info.status === 'running'
+            ? '⏳'
+            : info.status === 'error'
+              ? '⚠'
+              : info.status === 'skipped'
+                ? '–'
+                : '○';
+      const text = document.createElement('span');
+      text.textContent = info.detail ? `${title}: ${info.detail}` : title;
+      row.appendChild(icon);
+      row.appendChild(text);
+      els.petAgentSteps.appendChild(row);
+    });
   }
 
-  async function generatePetFromStudioPrompt() {
-    if (!window.PrismPet || state.pet.isGeneratingPet) return;
+  async function generatePetFromStudioPrompt(refinementNote = '') {
+    if (!window.PrismPet || !window.PrismPetAgent || state.pet.isGeneratingPet) return;
     const promptText = els.petAiPromptInput.value.trim();
     const att = state.pet.studioAttachment;
-    if (!promptText && !att) {
+    if (!promptText && !att && !refinementNote) {
       showToast('Enter a character prompt or attach an image/file first');
       els.petAiPromptInput.focus();
       return;
     }
 
     const styleMode = els.petAiStyleSelect?.value || 'pixel';
+    const pictureMode = state.pet.pictureMode || 'transform';
 
     state.pet.isGeneratingPet = true;
     els.petAiGenerateBtn.disabled = true;
-    els.petAiStatus.textContent = att?.isImage
-      ? '✨ Generating a brand-new AI Pet inspired by your reference picture...'
-      : '✨ Generating AI Pet character artwork...';
+    if (els.petRefineBtn) els.petRefineBtn.disabled = true;
+    els.petAiStatus.textContent = refinementNote
+      ? `✨ Refining ${state.pet.lastAgentSpec?.name || 'your pet'}...`
+      : att?.isImage
+        ? '✨ AI Pet Agent is inspecting your picture and designing your character...'
+        : '✨ AI Pet Agent is designing your character...';
     els.petAiStatus.classList.remove('hidden');
 
+    const stepState = {};
+    renderAgentStepProgress(stepState);
+
     try {
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      let designerSystemPrompt = '';
-      if (styleMode !== 'stylized') {
-        designerSystemPrompt =
-          'You are an AI Character Designer for PrismChat. Create a brand-new, detailed character profile and rich gradient SVG illustration (NOT a cartoony chibi blob!). ' +
-          'Return ONLY one fenced code block labeled `pet-character` containing valid JSON (no extra commentary) with keys: ' +
-          `name (short fitting name), species (short accurate label of what it is), styleMode: "${styleMode}", addFace: false, ` +
-          'primaryColor (hex), secondaryColor (hex), accentColor (hex), eyeStyle: "cute", ' +
-          'accessory ("none" unless user asks for crown/hat/headphones/bow/halo/glasses), personality (1-sentence description), ' +
-          'and svgMarkup: a rich, detailed single-line SVG string using single quotes (\') for all XML attributes (e.g. `<svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 128 128\'>...</svg>`), `<defs>` (`<linearGradient>`/`<radialGradient>`), layered paths, realistic anatomy/proportions, lighting, and shading.';
-      } else {
-        designerSystemPrompt =
-          'You are an AI Pet Character Designer for PrismChat. Return ONLY one fenced code block labeled `pet-character` containing valid JSON (no extra commentary) with keys: ' +
-          'name (short catchy name), species (short label of what the character is), styleMode: "stylized", emoji (optional single emoji), ' +
-          'primaryColor (hex), secondaryColor (hex), accentColor (hex), eyeStyle (cute|happy|visor|starry|sleepy), ' +
-          'accessory (none|hat|headphones|crown|bow|halo|glasses), personality (concise 1-sentence description), voiceStyle (optional short tone), ' +
-          'addFace (boolean, true unless artwork has its own face), faceY (number 16-48, default 33), and ' +
-          'shapes (6 to 24 2D vector primitives in a 0..64 coordinate box: type="circle"|"ellipse"|"rect"|"polygon"|"line", fill/stroke hex, optional lineWidth, optional part="body"|"head"|"leftArm"|"rightArm"|"leftLeg"|"rightLeg"|"accessory"|"detail", and geometry fields). ' +
-          'If an image or text attachment is provided, incorporate its subject, silhouette, vibe, and colors.';
-      }
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
-      let userTask = promptText || 'Create an original animated Pet character inspired by my reference picture.';
-      if (att) {
-        if (att.isImage) {
-          userTask += `\nReference image for inspiration: "${att.name}" (dominant colors: ${att.extractedColors.join(', ')}). Keep the subject recognizable. Match its outline, proportions, colours and distinctive markings. Change only what the prompt requests.`;
-        } else if (att.textContent) {
-          userTask += `\nAttached reference file "${att.name}":\n${att.textContent.slice(0, 1500)}`;
-        }
-      }
+      const result = await window.PrismPetAgent.runPetAgent({
+        prompt: promptText,
+        styleMode,
+        pictureMode,
+        attachment: att,
+        previousSpec: refinementNote ? state.pet.lastAgentSpec : null,
+        refinementNote,
+        runtime: {
+          authMode: state.authMode,
+          selectedModel: state.selectedModel,
+          models: state.models,
+          apiKey: state.apiKey,
+          accessToken: state.accessToken,
+          gcpProjectId: state.gcpProjectId,
+          openaiProvider: state.openaiProvider,
+          openaiBaseUrl: state.openaiBaseUrl,
+          openaiApiKey: state.openaiApiKey,
+          guestLive: state.guestLive,
+          buildGeminiRequest,
+          readSseText,
+          analyzeImageAttachment,
+          OPENAI_PROVIDERS,
+          GEMINI_API_BASE,
+        },
+        onStep: (stepId, status, detail) => {
+          stepState[stepId] = { status, detail };
+          renderAgentStepProgress(stepState);
+        },
+      });
 
-      const fetchProfileSpec = async () => {
-        try {
-          if (state.authMode === 'apikey' || state.authMode === 'google') {
-            const primaryId =
-              state.selectedModel === 'auto' || state.models.find((m) => m.id === state.selectedModel)?.provider === 'openai'
-                ? 'gemini-3.5-flash-lite'
-                : state.selectedModel;
-            const tryIds = primaryId === 'gemini-3.5-flash-lite' ? [primaryId] : [primaryId, 'gemini-3.5-flash-lite'];
-            for (const modelId of tryIds) {
-              const endpoint = `${GEMINI_API_BASE}/models/${encodeURIComponent(modelId)}:generateContent`;
-              const { url, headers } = buildGeminiRequest(endpoint);
-              const parts = [];
-              if (att?.isImage && att.dataBase64 && att.mimeType) {
-                parts.push({ inlineData: { mimeType: att.mimeType, data: att.dataBase64 } });
-              }
-              parts.push({ text: userTask });
-              const resp = await fetch(url, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({
-                  systemInstruction: { parts: [{ text: designerSystemPrompt }] },
-                  contents: [{ role: 'user', parts }],
-                  generationConfig: { temperature: 0.75, maxOutputTokens: 2048 },
-                }),
-              });
-              if (resp.ok) {
-                const data = await resp.json();
-                const outText = (data.candidates?.[0]?.content?.parts || [])
-                  .map((p) => p.text || '')
-                  .join('');
-                return extractPetSpecFromText(outText);
-              }
-            }
-          } else if (state.authMode === 'openai') {
-            const prov = OPENAI_PROVIDERS[state.openaiProvider] || OPENAI_PROVIDERS.openrouter;
-            const baseUrl = (state.openaiBaseUrl || prov.baseUrl).replace(/\/+$/, '');
-            const apiKey = state.openaiApiKey || '';
-            const studioModel =
-              state.models.find((m) => m.id === state.selectedModel && m.provider === 'openai')?.id ||
-              prov.models?.[0]?.id ||
-              'openrouter/free';
-            const oaiAtts =
-              att?.isImage && att.dataBase64 && att.dataBase64.length <= 2 * 1024 * 1024
-                ? [{ name: att.name, mimeType: att.mimeType, dataBase64: att.dataBase64 }]
-                : [];
-
-            const callStudioOpenAi = async (chosenModel) => {
-              const resp = await fetch('/api/openai/chat', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  baseUrl,
-                  apiKey,
-                  model: chosenModel,
-                  messages: [{ role: 'user', text: userTask, attachments: oaiAtts }],
-                  systemPrompt: designerSystemPrompt,
-                  temperature: 0.75,
-                  showThinking: false,
-                }),
-              });
-              if (resp.status === 404) {
-                const directMsgParts = [];
-                if (oaiAtts.length > 0) {
-                  directMsgParts.push({
-                    type: 'image_url',
-                    image_url: { url: `data:${att.mimeType};base64,${att.dataBase64}` },
-                  });
-                }
-                directMsgParts.push({ type: 'text', text: userTask });
-                const dHeaders = { 'Content-Type': 'application/json' };
-                if (apiKey) dHeaders['Authorization'] = `Bearer ${apiKey}`;
-                if (baseUrl.includes('openrouter.ai')) dHeaders['X-Title'] = 'PrismChat';
-                const dResp = await fetch(`${baseUrl}/chat/completions`, {
-                  method: 'POST',
-                  headers: dHeaders,
-                  body: JSON.stringify({
-                    model: chosenModel,
-                    messages: [
-                      { role: 'system', content: designerSystemPrompt },
-                      { role: 'user', content: oaiAtts.length ? directMsgParts : userTask },
-                    ],
-                    temperature: 0.75,
-                    max_tokens: 2048,
-                    stream: false,
-                  }),
-                });
-                if (!dResp.ok) return { err404: dResp.status === 404, text: '' };
-                const dJson = await dResp.json();
-                return { err404: false, text: dJson.choices?.[0]?.message?.content || '' };
-              }
-              if (!resp.ok) return { err404: false, text: '' };
-              const sseOut = await readSseText(resp);
-              return {
-                err404:
-                  sseOut.includes('Provider Error (404)') ||
-                  /unavailable for free|not a valid model|no endpoints found/i.test(sseOut),
-                text: sseOut,
-              };
-            };
-
-            let resObj = await callStudioOpenAi(studioModel);
-            if (resObj.err404 && baseUrl.includes('openrouter.ai') && studioModel !== 'openrouter/free') {
-              resObj = await callStudioOpenAi('openrouter/free');
-            }
-            if (resObj.text) {
-              const spec = extractPetSpecFromText(resObj.text);
-              if (spec) return spec;
-            }
-          } else if (state.authMode === 'antigravity') {
-            if (att?.isImage) return null;
-            const resp = await fetch('/api/antigravity/chat', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                model: state.selectedModel === 'auto' ? 'gemini-4-neon' : state.selectedModel,
-                messages: [{ role: 'user', text: `${userTask}\n[styleMode: ${styleMode}]` }],
-                systemPrompt: designerSystemPrompt,
-              }),
-            });
-            if (resp.ok) {
-              return extractPetSpecFromText(await readSseText(resp));
-            }
-          } else if (state.authMode === 'guest') {
-            const guestAttachments = [];
-            if (att) {
-              guestAttachments.push({
-                name: att.name,
-                mimeType: att.mimeType,
-                ...(att.isImage && att.dataBase64 && att.dataBase64.length <= 2 * 1024 * 1024
-                  ? { dataBase64: att.dataBase64 }
-                  : {}),
-                ...(att.extractedColors ? { colors: att.extractedColors } : {}),
-                ...(att.textContent ? { textExcerpt: att.textContent.slice(0, 1200) } : {}),
-              });
-            }
-            const resp = await fetch('/api/guest/chat', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                showThinking: false,
-                systemPrompt: designerSystemPrompt,
-                messages: [
-                  {
-                    role: 'user',
-                    text: `make a ${styleMode !== 'stylized' ? 'realistic ' : ''}pet: ${userTask}\n[styleMode: ${styleMode}]`,
-                    attachments: guestAttachments,
-                  },
-                ],
-              }),
-            });
-            if (resp.ok) {
-              return extractPetSpecFromText(await readSseText(resp));
-            }
-          }
-        } catch {
-          // Fallback handled below
-        }
-        return null;
-      };
-
-      const offline = state.authMode === 'guest' && !state.guestLive;
-      const [profileResult, aiImgResult] = offline ? [null, null] : await Promise.all([
-        fetchProfileSpec(),
-        generateAiPetImage(promptText, styleMode, att),
-      ]);
-
-      let rawSpec = profileResult;
-      if (!rawSpec) {
-        const stem = att?.name ? att.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() : '';
-        const combined = [promptText, att?.textContent?.slice(0, 300) || '', stem]
-          .filter(Boolean)
-          .join(' ');
-        const fallback = window.PrismPet.parsePetFromPrompt(
-          combined.toLowerCase().includes('pet') ? combined : `make a ${combined || 'custom'} pet`
-        );
-        if (att?.isImage && att.extractedColors?.length === 3 && !/\b(red|blue|pink|purple|green|orange|yellow|gold)\b/i.test(promptText)) {
-          fallback.primaryColor = att.extractedColors[0];
-          fallback.secondaryColor = att.extractedColors[1];
-          fallback.accentColor = att.extractedColors[2];
-        }
-        if (att?.isImage && !promptText && !profileResult) {
-          fallback.species = 'photo companion';
-          fallback.name = stem.slice(0, 24) || 'Companion';
-        }
-        if (att) {
-          fallback.personality = `${fallback.personality} Inspired by ${att.name}.`.slice(0, 240);
-        }
-        rawSpec = fallback;
-      }
-
-      const finalSpec = window.PrismPet.normalizePetSpec(rawSpec);
-      finalSpec.styleMode = styleMode;
-      finalSpec.spriteDataUrl = '';
-      let statusSuffix = att?.isImage ? ' inspired by your reference image!' : '!';
-
-      if (aiImgResult?.spriteDataUrl) {
-        finalSpec.spriteDataUrl = aiImgResult.spriteDataUrl;
-        finalSpec.svgMarkup = '';
-        finalSpec.addFace = false;
-        if (aiImgResult.extractedColors?.length === 3 && !profileResult?.primaryColor) {
-          finalSpec.primaryColor = aiImgResult.extractedColors[0];
-          finalSpec.secondaryColor = aiImgResult.extractedColors[1];
-          finalSpec.accentColor = aiImgResult.extractedColors[2];
-        }
-        statusSuffix = ` with ${aiImgResult.modelUsed}.`;
-      } else if (att?.spriteDataUrl && !(state.authMode === 'openai' && profileResult && (finalSpec.svgMarkup || finalSpec.shapes.length))) {
-        finalSpec.spriteDataUrl = att.spriteDataUrl;
-        finalSpec.svgMarkup = '';
-        finalSpec.shapes = [];
-        finalSpec.addFace = false;
-        statusSuffix = ' from your photo using local animation.';
-      } else if (!profileResult) {
-        statusSuffix = ' using the built-in character artist.';
-      }
-
-      if (window.PrismPet.preloadPetSprite) {
-        await window.PrismPet.preloadPetSprite(finalSpec);
-      }
-
+      const finalSpec = result.spec;
+      state.pet.lastAgentSpec = finalSpec;
       applySpecToStudio(finalSpec);
-      els.petAiStatus.textContent = `Created ${finalSpec.name} (${finalSpec.species})${statusSuffix}`;
+
+      if (els.petRefineRow) {
+        els.petRefineRow.classList.remove('hidden');
+      }
+      if (refinementNote && els.petRefineInput) {
+        els.petRefineInput.value = '';
+      }
+      els.petAiStatus.textContent = `Created ${finalSpec.name} (${finalSpec.species}) via ${result.sourceLabel}.`;
     } catch {
       els.petAiStatus.textContent = 'Generation failed. Your reference is still here. Try again.';
     } finally {
       els.petAiGenerateBtn.disabled = false;
+      if (els.petRefineBtn) els.petRefineBtn.disabled = false;
       state.pet.isGeneratingPet = false;
     }
   }
@@ -5552,10 +5343,14 @@
     persistCustomPets();
     state.pet.uploadedGifUrl = '';
     state.pet.studioGenerated = null;
+    state.pet.lastAgentSpec = null;
     state.pet.studioAttachment = null;
     els.petGifUpload.value = '';
     els.petAiPromptInput.value = '';
     els.petAiStatus.classList.add('hidden');
+    if (els.petAgentSteps) els.petAgentSteps.classList.add('hidden');
+    if (els.petRefineRow) els.petRefineRow.classList.add('hidden');
+    if (els.petRefineInput) els.petRefineInput.value = '';
     renderPetStudioAttachmentPreview();
     selectActivePet(spec.id);
     closeModal('pet-modal');
