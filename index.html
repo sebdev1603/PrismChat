@@ -588,9 +588,11 @@
             <span>Enable Desktop In-Browser WebGPU Model (Desktop Only)</span>
           </label>
           <select id="prismbot-webgpu-model" style="margin-top:8px;">
-            <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2 1B Instruct (Fast, ~700MB)</option>
+            <option value="DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC" selected>DeepSeek-R1 Distill Qwen 1.5B (Thinking/CoT, ~1.0GB)</option>
+            <option value="DeepSeek-R1-Distill-Qwen-7B-q4f16_1-MLC">DeepSeek-R1 Distill Qwen 7B (Deep Reasoning, ~4.0GB)</option>
             <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B Instruct (Balanced, ~1.0GB)</option>
             <option value="Llama-3.2-3B-Instruct-q4f16_1-MLC">Llama 3.2 3B Instruct (Stronger, ~1.8GB)</option>
+            <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2 1B Instruct (Fast, ~700MB)</option>
           </select>
           <div id="prismbot-webgpu-progress-wrap" class="hidden" style="margin-top:8px;">
             <div class="prismbot-progress-track"><div id="prismbot-webgpu-progress-fill" class="prismbot-progress-fill"></div></div>

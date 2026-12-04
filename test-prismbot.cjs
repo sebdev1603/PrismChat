@@ -200,5 +200,140 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(rSse.assistantMsg.prismbotBrain, 'server');
   assert.equal(rSse.assistantMsg.text, 'The answer is 144.');
 
+  // 9. Deep CSV Chart Recommendation (Time-series -> Line Chart)
+  const tsCsv = [
+    'date,revenue,region',
+    '2026-01-01,$1000,North',
+    '2026-02-01,$1200,North',
+    '2026-03-01,$1500,South',
+    '2026-04-01,$1900,North',
+    '2026-05-01,$2400,South',
+  ].join('\n');
+  const tsB64 = Buffer.from(tsCsv, 'utf8').toString('base64');
+  const rTsChart = await ask('what chart would best suit this csv?', [], {
+    attachments: [{ name: 'sales.csv', mimeType: 'text/csv', dataBase64: tsB64 }],
+  });
+  assert.match(rTsChart.assistantMsg.text, /Line Chart/i);
+  assert.match(rTsChart.assistantMsg.text, /date/i);
+  assert.match(rTsChart.assistantMsg.text, /revenue/i);
+  assert.match(rTsChart.assistantMsg.text, /Chart\.js|matplotlib/i);
+  assert.match(rTsChart.assistantMsg.thought, /Scored \d+ chart types/i);
+
+  // 10. High-Cardinality Categorical CSV -> Horizontal Bar Chart + Pie Chart Warning
+  const catRows = ['category,sales'];
+  for (let i = 1; i <= 12; i++) catRows.push(`Category_${i},${i * 100}`);
+  const catB64 = Buffer.from(catRows.join('\n'), 'utf8').toString('base64');
+  const rCatChart = await ask('What chart best suits this CSV?', [], {
+    attachments: [{ name: 'cats.csv', mimeType: 'text/csv', dataBase64: catB64 }],
+  });
+  assert.match(rCatChart.assistantMsg.text, /Horizontal Bar Chart/i);
+  assert.match(rCatChart.assistantMsg.text, /Avoid a Pie/i);
+
+  // 11. Correlated Numeric CSV -> Scatter Plot + Correlation r
+  const scatterCsv = [
+    'ad_spend,conversions',
+    '100,12',
+    '200,25',
+    '300,34',
+    '400,48',
+    '500,59',
+    '600,72',
+  ].join('\n');
+  const scatterB64 = Buffer.from(scatterCsv, 'utf8').toString('base64');
+  const rScatter = await ask('Which visualization should I use for this csv?', [], {
+    attachments: [{ name: 'ads.csv', mimeType: 'text/csv', dataBase64: scatterB64 }],
+  });
+  assert.match(rScatter.assistantMsg.text, /Scatter Plot/i);
+  assert.match(rScatter.assistantMsg.text, /r = 0\.99/);
+
+  // 12. CSV Insights (Outlier + Trend + Correlation) & Quantitative QA
+  const outlierCsv = [
+    'region,revenue',
+    'North,100',
+    'North,110',
+    'South,95',
+    'South,105',
+    'West,102',
+    'West,98',
+    'East,99',
+    'East,5000',
+  ].join('\n');
+  const outlierB64 = Buffer.from(outlierCsv, 'utf8').toString('base64');
+  const rInsights = await ask('What insights and outliers stand out in this csv?', [], {
+    attachments: [{ name: 'regions.csv', mimeType: 'text/csv', dataBase64: outlierB64 }],
+  });
+  assert.match(rInsights.assistantMsg.text, /Outliers Detected/i);
+  assert.match(rInsights.assistantMsg.text, /5000/);
+
+  const rQa = await ask('Which region has the highest revenue?', [], {
+    attachments: [{ name: 'regions.csv', mimeType: 'text/csv', dataBase64: outlierB64 }],
+  });
+  assert.match(rQa.assistantMsg.text, /East/);
+
+  // 13. JSON Array Chart Recommendation
+  const jsonArrB64 = Buffer.from(
+    JSON.stringify([
+      { month: '2026-01', users: 120 },
+      { month: '2026-02', users: 180 },
+      { month: '2026-03', users: 260 },
+      { month: '2026-04', users: 340 },
+    ]),
+    'utf8'
+  ).toString('base64');
+  const rJsonChart = await ask('What chart best suits this dataset?', [], {
+    attachments: [{ name: 'growth.json', mimeType: 'application/json', dataBase64: jsonArrB64 }],
+  });
+  assert.match(rJsonChart.assistantMsg.text, /Line Chart/i);
+
+  // 14. Code Unit Test Generation & Log Clustering
+  const codeB64 = Buffer.from('function add(a, b) { return a + b; }\nfunction mul(a, b) { return a * b; }\n', 'utf8').toString('base64');
+  const rCodeTests = await ask('Write unit tests for this code', [], {
+    attachments: [{ name: 'math.js', mimeType: 'text/javascript', dataBase64: codeB64 }],
+  });
+  assert.match(rCodeTests.assistantMsg.text, /Unit Test Starter/i);
+  assert.match(rCodeTests.assistantMsg.text, /add/);
+
+  const logB64 = Buffer.from(
+    '2026-12-04T10:00:01Z ERROR Timeout connecting to DB 101\n2026-12-04T10:00:02Z ERROR Timeout connecting to DB 102\n2026-12-04T10:00:03Z WARN High memory 90%\n',
+    'utf8'
+  ).toString('base64');
+  const rLogs = await ask('Find errors in this log', [], {
+    attachments: [{ name: 'app.log', mimeType: 'text/plain', dataBase64: logB64 }],
+  });
+  assert.match(rLogs.assistantMsg.text, /2×/);
+
+  // 15. Streaming <think>...</think> parser (split across arbitrary chunk boundaries)
+  let parsedThought = '';
+  let parsedText = '';
+  const tp = PB.createThinkTagParser(
+    (th) => { parsedThought += th; },
+    (tx) => { parsedText += tx; }
+  );
+  for (const ch of ['<thi', 'nk>step 1', ' -> step 2', '</th', 'ink>Final ', 'answer!']) {
+    tp.push(ch);
+  }
+  tp.end();
+  assert.equal(parsedThought, 'step 1 -> step 2');
+  assert.equal(parsedText, 'Final answer!');
+
+  // 16. Dataset Pack loader & reasoning exemplar retrieval
+  const loadedCount = PB.loadDatasetPack([
+    {
+      q: 'How do you prove there are infinitely many prime numbers?',
+      thought: 'Assume finitely many primes p1..pk, consider N = p1*...*pk + 1.',
+      a: "Euclid's proof: assume finitely many primes p₁...pₖ and form N = (p₁·...·pₖ) + 1.",
+      tags: ['math', 'proof', 'primes'],
+    },
+  ]);
+  assert.equal(loadedCount, 1);
+  assert.equal(PB.getDatasetPackCount(), 1);
+
+  const rDataset = await ask('Prove there are infinitely many prime numbers');
+  assert.match(rDataset.assistantMsg.text, /Euclid/i);
+  assert.match(rDataset.assistantMsg.thought, /p1\.\.pk/);
+
+  const rUnrelated = await ask('What is the weather on Mars?');
+  assert.ok(!rUnrelated.assistantMsg.text.includes('Euclid'));
+
   console.log('All PrismBot 2.0 tests passed!');
 })();

@@ -16,8 +16,8 @@
     },
     {
       id: 'prismbot',
-      label: 'PrismBot 1.0',
-      description: 'Independent built-in AI model — no API key needed, with optional Internet & tools',
+      label: 'PrismBot 2.0',
+      description: 'Independent built-in AI model — deep data/file reasoning, charts, tools & optional Internet',
       tier: 'agent',
     },
     {
@@ -258,7 +258,7 @@
       systemPrompt: '',
       prismbotTraining: '',
       prismbotWebGpu: false,
-      prismbotWebGpuModel: 'Llama-3.2-1B-Instruct-q4f16_1-MLC',
+      prismbotWebGpuModel: 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC',
       temperature: 0.7,
       autoFallback: true,
     },
@@ -3682,7 +3682,7 @@
       els.prismbotWebGpuCheckbox.checked = webGpuEligible && state.settings.prismbotWebGpu === true;
     }
     if (els.prismbotWebGpuModel) {
-      els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
+      els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC';
     }
     if (webGpuEligible) {
       updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
@@ -3719,7 +3719,7 @@
     }
     if (els.prismbotWebGpuModel) {
       state.settings.prismbotWebGpuModel =
-        els.prismbotWebGpuModel.value || 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
+        els.prismbotWebGpuModel.value || 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC';
     }
     state.settings.temperature = parseFloat(els.temperatureRange.value) || 0.7;
     state.settings.autoFallback = els.settingsAutoFallback.checked;

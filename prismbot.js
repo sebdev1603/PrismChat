@@ -1241,15 +1241,742 @@
     });
   }
 
-  function analyzeCsvFile(name, text, userText) {
+  // -------------------- Intent & Task Decomposition Engine --------------------
+  function analyzeUserIntent(userText, hasAttachments = false) {
+    const raw = String(userText || '').trim();
+    const lower = raw.toLowerCase();
+
+    const isChart = /\b(chart|charts|graph|graphs|plot|plots|visuali[sz]e|visuali[sz]ation|diagram|histogram|scatter|bar\s*chart|line\s*chart|pie\s*chart|heatmap|box\s*plot|dashboard|best\s+suit)\b/i.test(lower);
+    const isInsights = /\b(insight|insights|trend|trends|pattern|patterns|outlier|outliers|anomal|correlat|stand\s*out|finding|findings|key\s+takeaway|deep\s+dive|what\s+does\s+(?:this|the)\s+(?:data|csv|file)\s+show)\b/i.test(lower);
+    const isTransform = /\b(to\s+json|convert.*json|as\s+json|group\s*by|aggregate|pivot|clean\s+data|pandas|sql\s+query)\b/i.test(lower);
+    const isDataQA = hasAttachments && /\b(which|what\s+is|how\s+many|how\s+much|highest|lowest|top\s+\d+|bottom\s+\d+|average|mean|median|sum|total|min|max|missing|null|blank|duplicate|unique|correlation\s+between|most\s+common)\b/i.test(lower);
+    const isCodeTests = /\b(unit\s+tests?|write\s+tests?|test\s+suite|test\s+cases?|jest|pytest|assert)\b/i.test(lower);
+    const isCodeReview = /\b(bug|bugs|review|check|issue|issues|error|errors|fix|audit|security|vulnerab|optimi[sz]e|refactor)\b/i.test(lower);
+    const isDocSummarize = /\b(summar|tldr|tl;dr|key\s+points|takeaways)\b/i.test(lower);
+
+    let primary = 'general';
+    if (isChart) primary = 'chart_recommend';
+    else if (isTransform) primary = 'data_transform';
+    else if (isInsights) primary = 'data_insights';
+    else if (isDataQA) primary = 'data_qa';
+    else if (isCodeTests) primary = 'code_tests';
+    else if (isCodeReview) primary = 'code_review';
+    else if (isDocSummarize) primary = 'doc_summarize';
+
+    return {
+      primary,
+      isChart,
+      isInsights,
+      isTransform,
+      isDataQA,
+      isCodeTests,
+      isCodeReview,
+      isDocSummarize,
+      wantsPython: /\b(python|matplotlib|seaborn|plotly|pandas)\b/i.test(lower),
+      wantsJs: /\b(javascript|js|chart\.?js|d3|recharts)\b/i.test(lower),
+      wantsSql: /\bsql\b/i.test(lower),
+      wantsConcise: /\b(concise|brief|short|tldr)\b/i.test(lower),
+      wantsDetailed: /\b(detail|thorough|deep|explain|why)\b/i.test(lower),
+    };
+  }
+
+  // -------------------- Deep Tabular Data Profiler --------------------
+  function parseNumericValue(raw) {
+    const s = String(raw ?? '').trim();
+    if (!s) return null;
+    if (/^\d{4}-\d{2}-\d{2}/.test(s) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(s)) return null;
+    const cleaned = s.replace(/[$€£¥,\s]/g, '').replace(/%$/, '');
+    if (!cleaned || !/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function parseSortDate(raw) {
+    const s = String(raw ?? '').trim();
+    if (!s) return null;
+    if (/^\d{4}-\d{2}-\d{2}/.test(s) || /^\d{4}-\d{2}$/.test(s)) {
+      const t = Date.parse(s.length === 7 ? `${s}-01` : s);
+      return Number.isNaN(t) ? null : t;
+    }
+    if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(s) || /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,-]+\d{2,4}/i.test(s)) {
+      const t = Date.parse(s);
+      return Number.isNaN(t) ? null : t;
+    }
+    if (/^(19|20)\d{2}$/.test(s)) {
+      return Date.UTC(Number(s), 0, 1);
+    }
+    return null;
+  }
+
+  function isDateValue(raw, header = '') {
+    const s = String(raw ?? '').trim();
+    if (!s) return false;
+    if (/^\d{4}-\d{2}(?:-\d{2})?(?:[T ]\d{2}:\d{2})?/.test(s)) return true;
+    if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(s)) return true;
+    if (/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,-]+\d{2,4}/i.test(s)) return true;
+    if (/^\d{4}-Q[1-4]$/i.test(s)) return true;
+    if (/^(19|20)\d{2}$/.test(s) && /\b(year|date|time|period)\b/i.test(header)) return true;
+    return false;
+  }
+
+  function formatCompactNumber(n) {
+    if (!Number.isFinite(n)) return '0';
+    const abs = Math.abs(n);
+    if (abs >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+    if (abs >= 1e3 && !Number.isInteger(n)) return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    return Number.isInteger(n) ? n.toLocaleString('en-US') : String(Math.round(n * 100) / 100);
+  }
+
+  function profileTabularData(headers, rows) {
+    const rowCount = rows.length;
+    const colCount = headers.length;
+    const sampleRows = rowCount > 2000 ? rows.slice(0, 2000) : rows;
+    const columns = [];
+
+    for (let colIdx = 0; colIdx < colCount; colIdx++) {
+      const name = headers[colIdx] || `col_${colIdx + 1}`;
+      const rawVals = sampleRows.map((r) => String(r[colIdx] ?? '').trim());
+      const nonEmpty = rawVals.filter((v) => v !== '');
+      const missing = sampleRows.length - nonEmpty.length;
+      const freq = new Map();
+      for (const v of nonEmpty) freq.set(v, (freq.get(v) || 0) + 1);
+      const uniqueCount = freq.size;
+      const topValues = [...freq.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([value, count]) => ({ value, count }));
+
+      const dateHits = nonEmpty.filter((v) => isDateValue(v, name)).length;
+      const numPairs = [];
+      for (let rIdx = 0; rIdx < sampleRows.length; rIdx++) {
+        const parsed = parseNumericValue(rawVals[rIdx]);
+        if (parsed !== null) numPairs.push({ rowIdx: rIdx, value: parsed, raw: rawVals[rIdx] });
+      }
+      const boolHits = nonEmpty.filter((v) => /^(true|false|yes|no|0|1)$/i.test(v)).length;
+      const hasCurrencySymbol = nonEmpty.some((v) => /^[$€£¥]/.test(v));
+      const hasPctSymbol = nonEmpty.some((v) => /%$/.test(v));
+
+      let type = 'text';
+      if (nonEmpty.length > 0 && dateHits >= Math.max(2, nonEmpty.length * 0.7)) {
+        type = 'date';
+      } else if (nonEmpty.length > 0 && boolHits === nonEmpty.length && uniqueCount <= 2) {
+        type = 'boolean';
+      } else if (nonEmpty.length > 0 && numPairs.length >= Math.max(2, nonEmpty.length * 0.7)) {
+        if (hasCurrencySymbol || /\b(price|revenue|cost|sales|salary|budget|profit|amount|income|spend|fee)\b/i.test(name)) {
+          type = 'currency';
+        } else if (hasPctSymbol || /\b(pct|percent|percentage|rate|ratio|share|margin|ctr|roi)\b/i.test(name)) {
+          type = 'percentage';
+        } else if (/\b(id|uuid|key|code|zip|postal)\b/i.test(name) && uniqueCount > nonEmpty.length * 0.9) {
+          type = 'id';
+        } else {
+          type = 'numeric';
+        }
+      } else if (/\b(country|state|city|region|province|continent|territory)\b/i.test(name) && uniqueCount <= Math.max(50, nonEmpty.length * 0.6)) {
+        type = 'geo';
+      } else if (/\b(id|uuid|guid|email|phone|url|slug|hash|token)\b/i.test(name) && uniqueCount > nonEmpty.length * 0.85) {
+        type = 'id';
+      } else if (uniqueCount >= 2 && (uniqueCount <= 30 || uniqueCount <= Math.floor(nonEmpty.length * 0.45))) {
+        type = 'categorical';
+      } else if (uniqueCount > nonEmpty.length * 0.92 && nonEmpty.length > 35) {
+        type = 'id';
+      }
+
+      const colProfile = {
+        idx: colIdx,
+        name,
+        type,
+        nonEmpty: nonEmpty.length,
+        missing,
+        uniqueCount,
+        topValues,
+        isNumeric: type === 'numeric' || type === 'currency' || type === 'percentage',
+        stats: null,
+        outliers: [],
+      };
+
+      if (colProfile.isNumeric && numPairs.length >= 2) {
+        const vals = numPairs.map((p) => p.value);
+        const sorted = [...vals].sort((a, b) => a - b);
+        const sum = vals.reduce((a, b) => a + b, 0);
+        const mean = sum / vals.length;
+        const mid = Math.floor(sorted.length / 2);
+        const median = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+        const q1 = sorted[Math.floor((sorted.length - 1) * 0.25)];
+        const q3 = sorted[Math.floor((sorted.length - 1) * 0.75)];
+        const iqr = q3 - q1;
+        const std = Math.sqrt(vals.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / vals.length);
+        const skew = std > 0 ? (mean - median) / std : 0;
+
+        const loFence = q1 - 1.5 * iqr;
+        const hiFence = q3 + 1.5 * iqr;
+        const outliers = iqr > 0
+          ? numPairs
+              .filter((p) => p.value < loFence || p.value > hiFence)
+              .slice(0, 5)
+              .map((p) => ({
+                rowNum: p.rowIdx + 1,
+                value: p.value,
+                label: String(sampleRows[p.rowIdx]?.[0] ?? `Row ${p.rowIdx + 1}`),
+              }))
+          : [];
+
+        colProfile.stats = {
+          count: vals.length,
+          sum: Math.round(sum * 100) / 100,
+          mean: Math.round(mean * 100) / 100,
+          median: Math.round(median * 100) / 100,
+          q1: Math.round(q1 * 100) / 100,
+          q3: Math.round(q3 * 100) / 100,
+          min: sorted[0],
+          max: sorted[sorted.length - 1],
+          std: Math.round(std * 100) / 100,
+          skewLabel: skew > 0.4 ? 'right-skewed' : skew < -0.4 ? 'left-skewed' : 'roughly symmetric',
+          hasNegative: sorted[0] < 0,
+        };
+        colProfile.outliers = outliers;
+      }
+
+      columns.push(colProfile);
+    }
+
+    const numericCols = columns.filter((c) => c.isNumeric && c.stats);
+    const dateCols = columns.filter((c) => c.type === 'date');
+    const catCols = columns.filter((c) => c.type === 'categorical' || c.type === 'geo' || c.type === 'boolean');
+
+    // Pairwise Pearson Correlations (cap at first 8 numeric columns)
+    const correlations = [];
+    const numSubset = numericCols.slice(0, 8);
+    for (let i = 0; i < numSubset.length; i++) {
+      for (let j = i + 1; j < numSubset.length; j++) {
+        const cA = numSubset[i];
+        const cB = numSubset[j];
+        const xs = [];
+        const ys = [];
+        for (const r of sampleRows) {
+          const vx = parseNumericValue(r[cA.idx]);
+          const vy = parseNumericValue(r[cB.idx]);
+          if (vx !== null && vy !== null) {
+            xs.push(vx);
+            ys.push(vy);
+          }
+        }
+        if (xs.length < 3) continue;
+        const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+        const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+        let num = 0;
+        let dx2 = 0;
+        let dy2 = 0;
+        for (let k = 0; k < xs.length; k++) {
+          const dx = xs[k] - mx;
+          const dy = ys[k] - my;
+          num += dx * dy;
+          dx2 += dx * dx;
+          dy2 += dy * dy;
+        }
+        const denom = Math.sqrt(dx2 * dy2);
+        if (denom > 0) {
+          const r = Math.round((num / denom) * 1000) / 1000;
+          correlations.push({
+            colA: cA.name,
+            colB: cB.name,
+            r,
+            absR: Math.abs(r),
+            strength: Math.abs(r) >= 0.75 ? 'strong' : Math.abs(r) >= 0.45 ? 'moderate' : 'weak',
+            direction: r >= 0 ? 'positive' : 'negative',
+          });
+        }
+      }
+    }
+    correlations.sort((a, b) => b.absR - a.absR);
+
+    // Time-Series Trend
+    const trends = [];
+    if (dateCols.length > 0 && numericCols.length > 0) {
+      const dCol = dateCols[0];
+      const datedRows = sampleRows
+        .map((r) => ({ ts: parseSortDate(r[dCol.idx]), rawDate: String(r[dCol.idx] ?? '').trim(), r }))
+        .filter((x) => x.ts !== null)
+        .sort((a, b) => a.ts - b.ts);
+
+      if (datedRows.length >= 3) {
+        for (const nCol of numericCols.slice(0, 3)) {
+          const series = datedRows
+            .map((x) => ({ rawDate: x.rawDate, val: parseNumericValue(x.r[nCol.idx]) }))
+            .filter((x) => x.val !== null);
+          if (series.length < 3) continue;
+          const first = series[0];
+          const last = series[series.length - 1];
+          const pctChange = first.val !== 0 ? Math.round(((last.val - first.val) / Math.abs(first.val)) * 1000) / 10 : null;
+          let peak = series[0];
+          let trough = series[0];
+          for (const pt of series) {
+            if (pt.val > peak.val) peak = pt;
+            if (pt.val < trough.val) trough = pt;
+          }
+          trends.push({
+            dateCol: dCol.name,
+            metricCol: nCol.name,
+            startDate: first.rawDate,
+            endDate: last.rawDate,
+            startVal: first.val,
+            endVal: last.val,
+            pctChange,
+            direction: pctChange === null ? 'changed' : pctChange > 5 ? 'upward' : pctChange < -5 ? 'downward' : 'steady',
+            peak,
+            trough,
+          });
+        }
+      }
+    }
+
+    // Category Group-By Breakdown
+    const groupBys = [];
+    if (catCols.length > 0 && numericCols.length > 0) {
+      const sortedCats = [...catCols].sort((a, b) => a.uniqueCount - b.uniqueCount);
+      const bestCat = sortedCats[0];
+      const bestNum = numericCols[0];
+      const groups = new Map();
+      let grandTotal = 0;
+      for (const r of sampleRows) {
+        const key = String(r[bestCat.idx] ?? '').trim() || '(Blank)';
+        const val = parseNumericValue(r[bestNum.idx]);
+        if (val === null) continue;
+        if (!groups.has(key)) groups.set(key, { key, count: 0, sum: 0 });
+        const g = groups.get(key);
+        g.count++;
+        g.sum += val;
+        grandTotal += val;
+      }
+      const items = [...groups.values()]
+        .map((g) => ({
+          key: g.key,
+          count: g.count,
+          sum: Math.round(g.sum * 100) / 100,
+          mean: Math.round((g.sum / g.count) * 100) / 100,
+          sharePct: grandTotal > 0 ? Math.round((g.sum / grandTotal) * 1000) / 10 : 0,
+        }))
+        .sort((a, b) => b.sum - a.sum);
+      if (items.length >= 2) {
+        groupBys.push({ catCol: bestCat.name, metricCol: bestNum.name, items });
+      }
+    }
+
+    // Duplicate check
+    const seenRows = new Set();
+    let duplicateRows = 0;
+    for (const r of sampleRows) {
+      const sig = r.join('\u0001');
+      if (seenRows.has(sig)) duplicateRows++;
+      else seenRows.add(sig);
+    }
+
+    return {
+      rowCount,
+      colCount,
+      sampled: rowCount > 2000,
+      columns,
+      numericCols,
+      dateCols,
+      catCols,
+      correlations,
+      trends,
+      groupBys,
+      duplicateRows,
+      missingCols: columns.filter((c) => c.missing > 0),
+    };
+  }
+
+  // -------------------- Chart Recommendation & Visualization Reasoner --------------------
+  function buildAsciiBarChart(items, maxBars = 6) {
+    const top = items.slice(0, maxBars);
+    const maxVal = Math.max(...top.map((i) => Math.abs(i.sum)), 1);
+    return top
+      .map((i) => {
+        const width = Math.max(1, Math.round((Math.abs(i.sum) / maxVal) * 18));
+        const bar = '█'.repeat(width);
+        const label = i.key.slice(0, 14).padEnd(14, ' ');
+        return `${label} │ ${bar} ${formatCompactNumber(i.sum)} (${i.sharePct}%)`;
+      })
+      .join('\n');
+  }
+
+  function recommendChartsForDataset(name, profile, userText, intent, logThought) {
+    const { rowCount, columns, numericCols, dateCols, catCols, correlations, trends, groupBys, missingCols } = profile;
+    const candidates = [];
+
+    const primaryNum = numericCols[0] || null;
+    const secondaryNum = numericCols[1] || null;
+    const primaryDate = dateCols[0] || null;
+    const primaryCat = [...catCols].sort((a, b) => a.uniqueCount - b.uniqueCount)[0] || null;
+    const secondaryCat = [...catCols].sort((a, b) => a.uniqueCount - b.uniqueCount)[1] || null;
+    const topCorr = correlations[0] || null;
+
+    if (typeof logThought === 'function') {
+      logThought(
+        `• Profiled ${name}: ${rowCount} rows, ${columns.length} cols (` +
+          `dates=${dateCols.map((c) => c.name).join(',') || 'none'}, ` +
+          `cats=${catCols.map((c) => `${c.name}[${c.uniqueCount}]`).join(',') || 'none'}, ` +
+          `nums=${numericCols.map((c) => c.name).join(',') || 'none'})`
+      );
+    }
+
+    // 1. Line / Area Chart
+    if (primaryDate && primaryNum) {
+      const isMultiSeries = Boolean(primaryCat && primaryCat.uniqueCount <= 6);
+      const trend = trends[0];
+      const trendNote = trend
+        ? ` Shows a **${trend.direction}** trajectory (${trend.pctChange !== null ? `${trend.pctChange >= 0 ? '+' : ''}${trend.pctChange}%` : ''} from \`${trend.startDate}\` to \`${trend.endDate}\`).`
+        : '';
+      candidates.push({
+        type: isMultiSeries ? 'Multi-Series Line Chart' : 'Line Chart',
+        score: 96,
+        xAxis: primaryDate.name,
+        yAxis: numericCols.slice(0, 2).map((c) => c.name).join(' / '),
+        series: isMultiSeries ? primaryCat.name : 'None (single series)',
+        why: `You have a time column (\`${primaryDate.name}\`) paired with numeric metric(s) (\`${primaryNum.name}\`). A line chart makes temporal trends, seasonality, and inflection points immediately readable.${trendNote}`,
+        chartJsType: 'line',
+        xCol: primaryDate.name,
+        yCol: primaryNum.name,
+      });
+    }
+
+    // 2. Scatter Plot (with trendline)
+    if (numericCols.length >= 2) {
+      const colA = topCorr ? topCorr.colA : primaryNum.name;
+      const colB = topCorr ? topCorr.colB : secondaryNum.name;
+      const corrBoost = topCorr && topCorr.absR >= 0.55 ? 95 : 78;
+      const corrText = topCorr
+        ? ` Detected a **${topCorr.strength} ${topCorr.direction} correlation** (\`r = ${topCorr.r}\`) between \`${colA}\` and \`${colB}\`.`
+        : '';
+      candidates.push({
+        type: 'Scatter Plot (with Trendline)',
+        score: corrBoost,
+        xAxis: colA,
+        yAxis: colB,
+        series: primaryCat && primaryCat.uniqueCount <= 8 ? `${primaryCat.name} (color)` : 'None',
+        why: `Ideal for revealing relationships, clusters, and outliers between two continuous variables (\`${colA}\` vs. \`${colB}\`).${corrText}`,
+        chartJsType: 'scatter',
+        xCol: colA,
+        yCol: colB,
+      });
+    }
+
+    // 3. Sorted Bar / Horizontal Bar Chart
+    if (primaryCat && primaryNum) {
+      const highCard = primaryCat.uniqueCount > 7 || primaryCat.topValues.some((t) => t.value.length > 12);
+      candidates.push({
+        type: highCard ? 'Sorted Horizontal Bar Chart' : 'Sorted Vertical Bar Chart',
+        score: primaryDate ? 82 : 94,
+        xAxis: highCard ? `${primaryNum.name} (sum/avg)` : primaryCat.name,
+        yAxis: highCard ? primaryCat.name : `${primaryNum.name} (sum/avg)`,
+        series: secondaryCat && secondaryCat.uniqueCount <= 5 ? `${secondaryCat.name} (stacked/grouped)` : 'None',
+        why: `\`${primaryCat.name}\` has **${primaryCat.uniqueCount}** distinct categories compared against \`${primaryNum.name}\`. ${highCard ? 'Horizontal bars prevent label crowding and make ranking effortless.' : 'Vertical bars give an instant side-by-side comparison.'}`,
+        chartJsType: 'bar',
+        xCol: primaryCat.name,
+        yCol: primaryNum.name,
+      });
+    }
+
+    // 4. Grouped / Stacked Bar Chart
+    if (primaryCat && secondaryCat && primaryNum) {
+      candidates.push({
+        type: 'Grouped / Stacked Bar Chart',
+        score: 84,
+        xAxis: primaryCat.name,
+        yAxis: primaryNum.name,
+        series: secondaryCat.name,
+        why: `Compares \`${primaryNum.name}\` across \`${primaryCat.name}\` broken down by \`${secondaryCat.name}\` (${secondaryCat.uniqueCount} sub-groups).`,
+        chartJsType: 'bar',
+        xCol: primaryCat.name,
+        yCol: primaryNum.name,
+      });
+    }
+
+    // 5. Bubble Chart
+    if (numericCols.length >= 3) {
+      candidates.push({
+        type: 'Bubble Chart',
+        score: 74,
+        xAxis: numericCols[0].name,
+        yAxis: numericCols[1].name,
+        series: `${numericCols[2].name} (bubble size)`,
+        why: `Encodes three numeric dimensions (\`${numericCols[0].name}\`, \`${numericCols[1].name}\`, \`${numericCols[2].name}\`) simultaneously.`,
+        chartJsType: 'bubble',
+        xCol: numericCols[0].name,
+        yCol: numericCols[1].name,
+      });
+    }
+
+    // 6. Histogram / Box Plot
+    if (primaryNum) {
+      const hasOutliers = primaryNum.outliers.length > 0;
+      const skewed = primaryNum.stats.skewLabel !== 'roughly symmetric';
+      candidates.push({
+        type: hasOutliers ? 'Box Plot + Histogram' : 'Histogram',
+        score: numericCols.length === 1 && !primaryCat && !primaryDate ? 92 : hasOutliers || skewed ? 72 : 58,
+        xAxis: `${primaryNum.name} (bins)`,
+        yAxis: 'Frequency / Count',
+        series: primaryCat && primaryCat.uniqueCount <= 6 ? `${primaryCat.name} (side-by-side box plots)` : 'None',
+        why: `Reveals the distribution of \`${primaryNum.name}\` (${primaryNum.stats.skewLabel}, range \`${primaryNum.stats.min}\`–\`${primaryNum.stats.max}\`${hasOutliers ? `, ${primaryNum.outliers.length} outlier(s) detected` : ''}).`,
+        chartJsType: 'bar',
+        xCol: primaryNum.name,
+        yCol: 'count',
+      });
+    }
+
+    // 7. Correlation Heatmap
+    if (numericCols.length >= 4) {
+      candidates.push({
+        type: 'Correlation Heatmap',
+        score: 77,
+        xAxis: 'Numeric Columns',
+        yAxis: 'Numeric Columns',
+        series: 'Pearson r (-1 to +1)',
+        why: `With **${numericCols.length}** numeric columns, a heatmap summarizes all pairwise relationships at a glance.`,
+        chartJsType: 'matrix',
+        xCol: numericCols[0].name,
+        yCol: numericCols[1].name,
+      });
+    }
+
+    // 8. Donut / Pie Chart (strictly when appropriate)
+    if (primaryCat && primaryNum && primaryCat.uniqueCount >= 2 && primaryCat.uniqueCount <= 5 && !primaryNum.stats.hasNegative) {
+      candidates.push({
+        type: 'Donut Chart',
+        score: 68,
+        xAxis: 'Part-to-whole share',
+        yAxis: primaryNum.name,
+        series: primaryCat.name,
+        why: `\`${primaryCat.name}\` has only **${primaryCat.uniqueCount}** positive categories, making part-to-whole shares easy to read (though a sorted bar chart is still more precise).`,
+        chartJsType: 'doughnut',
+        xCol: primaryCat.name,
+        yCol: primaryNum.name,
+      });
+    }
+
+    // Pure categorical frequency bar chart if no numeric columns
+    if (candidates.length === 0 && primaryCat) {
+      candidates.push({
+        type: 'Category Frequency Bar Chart',
+        score: 90,
+        xAxis: primaryCat.name,
+        yAxis: 'Row Count',
+        series: 'None',
+        why: `No continuous numeric metric was detected, so counting occurrences of \`${primaryCat.name}\` (${primaryCat.uniqueCount} unique values) is the clearest visual.`,
+        chartJsType: 'bar',
+        xCol: primaryCat.name,
+        yCol: 'count',
+      });
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const best = candidates[0];
+    if (!best) {
+      return `### 📊 Chart Recommendation for ${name}\n\nThis file does not have enough structured numeric, date, or categorical columns to plot directly. Consider extracting or aggregating fields into numeric metrics first.`;
+    }
+
+    if (typeof logThought === 'function') {
+      logThought(`• Scored ${candidates.length} chart types → Winner: ${best.type} (score ${best.score})`);
+    }
+
+    const parts = [];
+    parts.push(`### 🏆 Best Chart for \`${name}\`: **${best.type}**`);
+    parts.push(
+      `**Recommended Mapping:**\n` +
+      `- **X-Axis:** \`${best.xAxis}\`\n` +
+      `- **Y-Axis:** \`${best.yAxis}\`\n` +
+      `- **Series / Color:** ${best.series}\n` +
+      `- **Why it fits:** ${best.why}`
+    );
+
+    if (candidates.length > 1) {
+      const alts = candidates.slice(1, 3).map((c, idx) => `${idx + 2}. **${c.type}** (\`${c.xAxis}\` × \`${c.yAxis}\`) — ${c.why}`);
+      parts.push(`**Strong Alternatives:**\n${alts.join('\n')}`);
+    }
+
+    // Pitfalls & Data Prep Warnings
+    const pitfalls = [];
+    if (primaryCat && primaryCat.uniqueCount > 5) {
+      pitfalls.push(`**Avoid a Pie/Donut Chart:** \`${primaryCat.name}\` has ${primaryCat.uniqueCount} categories — slices become unreadable; use a sorted bar chart instead.`);
+    }
+    if (primaryNum?.stats?.hasNegative) {
+      pitfalls.push(`**Avoid Stacked/Pie Charts for \`${primaryNum.name}\`:** Negative values (\`min = ${primaryNum.stats.min}\`) distort part-to-whole visuals.`);
+    }
+    if (missingCols.length > 0) {
+      pitfalls.push(`**Handle Missing Values:** ${missingCols.map((c) => `\`${c.name}\` (${c.missing} missing)`).join(', ')} before plotting.`);
+    }
+    if (primaryNum && primaryNum.outliers.length > 0) {
+      pitfalls.push(`**Outliers Detected in \`${primaryNum.name}\`:** ${primaryNum.outliers.length} extreme value(s) (e.g., \`${primaryNum.outliers[0].value}\` at ${primaryNum.outliers[0].label}) may compress the scale — consider annotations or a log axis.`);
+    }
+    if (pitfalls.length > 0) {
+      parts.push(`**⚠️ Pitfalls & Data Prep:**\n${pitfalls.map((p) => `- ${p}`).join('\n')}`);
+    }
+
+    // Quick visual preview if group-by exists
+    if (groupBys.length > 0 && !intent.wantsConcise) {
+      const gb = groupBys[0];
+      parts.push(`**Preview (${gb.metricCol} by ${gb.catCol}):**\n\`\`\`text\n${buildAsciiBarChart(gb.items)}\n\`\`\``);
+    }
+
+    // Tailored Visualization Code
+    if (!intent.wantsConcise) {
+      if (intent.wantsPython) {
+        const pyPlot =
+          best.chartJsType === 'line'
+            ? `df['${best.xCol}'] = pd.to_datetime(df['${best.xCol}'])\ndf.sort_values('${best.xCol}').plot(x='${best.xCol}', y='${best.yCol}', kind='line', marker='o', title='${best.yCol} over ${best.xCol}')`
+            : best.chartJsType === 'scatter'
+              ? `df.plot.scatter(x='${best.xCol}', y='${best.yCol}', alpha=0.75, title='${best.yCol} vs ${best.xCol}')`
+              : `df.groupby('${best.xCol}')['${best.yCol === 'count' ? best.xCol : best.yCol}'].${best.yCol === 'count' ? 'count' : 'sum'}().sort_values().plot(kind='barh', title='${best.yCol} by ${best.xCol}')`;
+        parts.push(`**Python (pandas + matplotlib) Starter:**\n\`\`\`python\nimport pandas as pd\nimport matplotlib.pyplot as plt\n\ndf = pd.read_csv("${name}")\n${pyPlot}\nplt.tight_layout()\nplt.show()\n\`\`\``);
+      } else {
+        parts.push(
+          `**Chart.js Starter:**\n\`\`\`javascript\nnew Chart(ctx, {\n  type: '${best.chartJsType === 'matrix' ? 'bar' : best.chartJsType}',\n  data: {\n    labels: rows.map(r => r['${best.xCol}']),\n    datasets: [{\n      label: '${best.yCol}',\n      data: rows.map(r => Number(r['${best.yCol === 'count' ? best.xCol : best.yCol}'])),\n    }]\n  },\n  options: { responsive: true, plugins: { title: { display: true, text: '${best.type}: ${best.yCol} vs ${best.xCol}' } } }\n});\n\`\`\``
+        );
+      }
+    }
+
+    return parts.join('\n\n');
+  }
+
+  function buildTabularInsightsReport(name, profile, logThought) {
+    const { rowCount, colCount, columns, numericCols, correlations, trends, groupBys, duplicateRows, missingCols } = profile;
+    if (typeof logThought === 'function') {
+      logThought(`• Synthesizing statistical insights across ${rowCount} rows × ${colCount} columns...`);
+    }
+    const parts = [`### 🔍 Deep Insights for \`${name}\` (${rowCount} rows × ${colCount} columns)`];
+
+    const findings = [];
+    if (trends.length > 0) {
+      const t = trends[0];
+      findings.push(
+        `**Trend (${t.metricCol}):** ${t.direction} (${t.pctChange !== null ? `${t.pctChange >= 0 ? '+' : ''}${t.pctChange}%` : ''} from \`${t.startDate}\` to \`${t.endDate}\`). Peak: \`${formatCompactNumber(t.peak.val)}\` (${t.peak.rawDate}); Trough: \`${formatCompactNumber(t.trough.val)}\` (${t.trough.rawDate}).`
+      );
+    }
+    if (correlations.length > 0) {
+      const top = correlations[0];
+      findings.push(
+        `**Strongest Correlation:** \`${top.colA}\` & \`${top.colB}\` have a **${top.strength} ${top.direction}** relationship (\`r = ${top.r}\`).`
+      );
+    }
+    if (groupBys.length > 0) {
+      const gb = groupBys[0];
+      const leader = gb.items[0];
+      const trailer = gb.items[gb.items.length - 1];
+      findings.push(
+        `**Category Leaders (${gb.metricCol} by ${gb.catCol}):** Highest is **${leader.key}** (\`${formatCompactNumber(leader.sum)}\`, ${leader.sharePct}% share); lowest is **${trailer.key}** (\`${formatCompactNumber(trailer.sum)}\`, ${trailer.sharePct}% share).`
+      );
+    }
+    const allOutliers = numericCols.flatMap((c) => c.outliers.map((o) => ({ col: c.name, ...o })));
+    if (allOutliers.length > 0) {
+      findings.push(
+        `**Outliers Detected (${allOutliers.length}):** ` +
+          allOutliers.slice(0, 4).map((o) => `\`${o.col}=${o.value}\` (${o.label}, row ${o.rowNum})`).join(', ')
+      );
+    }
+    if (missingCols.length > 0 || duplicateRows > 0) {
+      const qIssues = [];
+      if (duplicateRows > 0) qIssues.push(`${duplicateRows} duplicate row(s)`);
+      if (missingCols.length > 0) qIssues.push(`missing values in ${missingCols.map((c) => `\`${c.name}\` (${c.missing})`).join(', ')}`);
+      findings.push(`**Data Quality:** ${qIssues.join('; ')}.`);
+    }
+
+    if (findings.length > 0) {
+      parts.push(`**Key Findings:**\n${findings.map((f) => `- ${f}`).join('\n')}`);
+    }
+
+    if (numericCols.length > 0) {
+      const statLines = numericCols.slice(0, 6).map(
+        (c) => `- **${c.name}** (*${c.type}*): mean=${c.stats.mean}, median=${c.stats.median}, min=${c.stats.min}, max=${c.stats.max}, std=${c.stats.std} (*${c.stats.skewLabel}*)`
+      );
+      parts.push(`**Numeric Distributions:**\n${statLines.join('\n')}`);
+    }
+
+    const schemaLine = columns.map((c) => `\`${c.name}\` (${c.type})`).join(' · ');
+    parts.push(`**Inferred Schema:** ${schemaLine}`);
+    return parts.join('\n\n');
+  }
+
+  function answerTabularQuestion(name, profile, headers, rows, userText) {
+    const lower = userText.toLowerCase();
+    const { correlations, groupBys, numericCols, missingCols, duplicateRows } = profile;
+
+    // 1. Missing values / data quality
+    if (/\b(missing|null|blank|empty|duplicate|clean)\b/i.test(lower)) {
+      const lines = [];
+      if (missingCols.length > 0) {
+        lines.push(`**Missing Values:** ${missingCols.map((c) => `\`${c.name}\` (${c.missing} blank)`).join(', ')}`);
+      } else {
+        lines.push('**Missing Values:** None — every cell is populated.');
+      }
+      lines.push(`**Duplicate Rows:** ${duplicateRows}`);
+      return `### 🧹 Data Quality Check for \`${name}\`\n\n${lines.join('\n\n')}`;
+    }
+
+    // 2. Correlation question
+    if (/\bcorrelat/i.test(lower) && correlations.length > 0) {
+      const topLines = correlations.slice(0, 5).map(
+        (c) => `- \`${c.colA}\` ↔ \`${c.colB}\`: **r = ${c.r}** (${c.strength} ${c.direction})`
+      );
+      return `### 📈 Correlations in \`${name}\`\n\n${topLines.join('\n')}`;
+    }
+
+    // 3. Highest / lowest / group-by question
+    if (/\b(highest|largest|most|biggest|lowest|smallest|least|by|group)\b/i.test(lower)) {
+      const mentionedCat = profile.catCols.find((c) => lower.includes(c.name.toLowerCase()));
+      const mentionedNum = numericCols.find((c) => lower.includes(c.name.toLowerCase()));
+      const catCol = mentionedCat || profile.catCols[0];
+      const numCol = mentionedNum || numericCols[0];
+
+      if (catCol && numCol) {
+        const groups = new Map();
+        for (const r of rows) {
+          const k = String(r[catCol.idx] ?? '').trim() || '(Blank)';
+          const v = parseNumericValue(r[numCol.idx]);
+          if (v === null) continue;
+          if (!groups.has(k)) groups.set(k, { key: k, sum: 0, count: 0 });
+          const g = groups.get(k);
+          g.sum += v;
+          g.count++;
+        }
+        const sorted = [...groups.values()].sort((a, b) => b.sum - a.sum);
+        if (sorted.length > 0) {
+          const wantLowest = /\b(lowest|smallest|least|bottom)\b/i.test(lower);
+          const winner = wantLowest ? sorted[sorted.length - 1] : sorted[0];
+          const tableRows = sorted.slice(0, 8).map(
+            (g) => `| ${g.key} | ${formatCompactNumber(g.sum)} | ${formatCompactNumber(g.sum / g.count)} | ${g.count} |`
+          );
+          return (
+            `### 📊 ${numCol.name} by ${catCol.name} in \`${name}\`\n\n` +
+            `**${wantLowest ? 'Lowest' : 'Highest'}:** **${winner.key}** with total \`${formatCompactNumber(winner.sum)}\` (avg \`${formatCompactNumber(winner.sum / winner.count)}\` across ${winner.count} rows).\n\n` +
+            `| ${catCol.name} | Total ${numCol.name} | Average | Count |\n| --- | --- | --- | --- |\n${tableRows.join('\n')}`
+          );
+        }
+      }
+    }
+
+    // 4. Specific column stats (average/mean/median/sum/min/max)
+    const targetNum = numericCols.find((c) => lower.includes(c.name.toLowerCase()));
+    if (targetNum) {
+      const s = targetNum.stats;
+      return (
+        `### 📊 \`${targetNum.name}\` in \`${name}\`\n\n` +
+        `- **Mean:** \`${s.mean}\` · **Median:** \`${s.median}\`\n` +
+        `- **Sum:** \`${s.sum}\` · **Range:** \`${s.min}\` to \`${s.max}\` · **Std Dev:** \`${s.std}\``
+      );
+    }
+
+    return '';
+  }
+
+  function analyzeCsvFile(name, text, userText, logThought) {
     const delim = name.endsWith('.tsv') ? '\t' : ',';
     const rawLines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
     if (rawLines.length === 0) return `📊 **${name}** is empty.`;
     const headers = parseDelimitedRow(rawLines[0], delim);
     const rows = rawLines.slice(1).map((l) => parseDelimitedRow(l, delim));
-    const lower = userText.toLowerCase();
+    const intent = analyzeUserIntent(userText, true);
 
-    if (/\b(to json|convert.*json|as json)\b/i.test(lower)) {
+    if (/\b(to json|convert.*json|as json)\b/i.test(userText)) {
       const objects = rows.slice(0, 15).map((r) => {
         const obj = {};
         headers.forEach((h, idx) => {
@@ -1260,51 +1987,36 @@
       return `### 📊 ${name} → JSON (first ${objects.length} rows)\n\n\`\`\`json\n${JSON.stringify(objects, null, 2)}\n\`\`\``;
     }
 
+    const profile = profileTabularData(headers, rows);
+
+    if (intent.isChart) {
+      return recommendChartsForDataset(name, profile, userText, intent, logThought);
+    }
+
+    if (intent.isInsights) {
+      return buildTabularInsightsReport(name, profile, logThought);
+    }
+
+    if (intent.isDataQA) {
+      const qaAnswer = answerTabularQuestion(name, profile, headers, rows, userText);
+      if (qaAnswer) return qaAnswer;
+    }
+
     const qTokens = tokenizeKeywords(userText);
     const matchedRows = qTokens.length
       ? rows.filter((r) => scoreOverlap(qTokens, r.join(' ')) > 0).slice(0, 6)
       : [];
 
-    // Compute accurate per-column numeric stats (excluding empty cells)
-    const numericStats = [];
-    const colStatsMap = new Map();
-    headers.forEach((h, colIdx) => {
-      const vals = rows
-        .map((r) => (r[colIdx] || '').trim())
-        .filter((raw) => raw !== '' && Number.isFinite(Number(raw)))
-        .map(Number);
-      if (vals.length >= Math.max(2, Math.floor(rows.length * 0.5))) {
-        const sorted = [...vals].sort((a, b) => a - b);
-        const sum = vals.reduce((a, b) => a + b, 0);
-        const mid = Math.floor(sorted.length / 2);
-        const median = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-        const info = {
-          colIdx,
-          header: h || `Col ${colIdx + 1}`,
-          count: vals.length,
-          sum: Math.round(sum * 100) / 100,
-          avg: Math.round((sum / vals.length) * 100) / 100,
-          median: Math.round(median * 100) / 100,
-          min: sorted[0],
-          max: sorted[sorted.length - 1],
-        };
-        colStatsMap.set(info.header.toLowerCase(), info);
-        numericStats.push(
-          `- **${info.header}**: sum=${info.sum}, avg=${info.avg}, median=${info.median}, min=${info.min}, max=${info.max}`
-        );
-      }
-    });
-
-    // Check for targeted column aggregation or top-N query
+    // Check for targeted top-N query
     let targetedInsight = '';
-    const topM = lower.match(/\btop\s+(\d{1,2})\s+(?:by\s+)?([a-z0-9_ -]+)/i);
+    const topM = userText.toLowerCase().match(/\btop\s+(\d{1,2})\s+(?:by\s+)?([a-z0-9_ -]+)/i);
     if (topM) {
       const n = Math.min(10, Number(topM[1]));
       const targetCol = headers.findIndex((h) => h.toLowerCase().includes(topM[2].trim()));
       if (targetCol >= 0) {
         const sortedRows = [...rows]
-          .filter((r) => (r[targetCol] || '').trim() !== '' && Number.isFinite(Number(r[targetCol])))
-          .sort((a, b) => Number(b[targetCol]) - Number(a[targetCol]))
+          .filter((r) => parseNumericValue(r[targetCol]) !== null)
+          .sort((a, b) => parseNumericValue(b[targetCol]) - parseNumericValue(a[targetCol]))
           .slice(0, n);
         if (sortedRows.length > 0) {
           targetedInsight =
@@ -1324,11 +2036,15 @@
 
     const parts = [
       `### 📊 ${name} (${rows.length} rows × ${headers.length} columns)`,
+      `**Schema:** ${profile.columns.map((c) => `\`${c.name}\` (*${c.type}*)`).join(' · ')}`,
     ];
     if (targetedInsight) parts.push(targetedInsight);
     parts.push(matchedRows.length ? `**Matching Rows (${matchedRows.length}):**\n${table}` : `**Preview:**\n${table}`);
-    if (numericStats.length) {
-      parts.push(`**Numeric Column Stats:**\n${numericStats.slice(0, 6).join('\n')}`);
+    if (profile.numericCols.length > 0) {
+      parts.push(
+        `**Numeric Column Stats:**\n` +
+          profile.numericCols.slice(0, 6).map((c) => `- **${c.name}**: sum=${c.stats.sum}, avg=${c.stats.mean}, median=${c.stats.median}, min=${c.stats.min}, max=${c.stats.max}`).join('\n')
+      );
     }
     return parts.join('\n\n');
   }
@@ -1353,13 +2069,28 @@
     return hits;
   }
 
-  function analyzeJsonFile(name, text, userText) {
+  function analyzeJsonFile(name, text, userText, logThought) {
     try {
       const parsed = JSON.parse(text);
       const lower = userText.toLowerCase();
       if (/\b(pretty|format|beautify)\b/i.test(lower)) {
         return `### 🧩 Formatted ${name}\n\n\`\`\`json\n${JSON.stringify(parsed, null, 2).slice(0, 3500)}\n\`\`\``;
       }
+      const intent = analyzeUserIntent(userText, true);
+      if (Array.isArray(parsed) && parsed.length >= 2 && parsed[0] && typeof parsed[0] === 'object' && !Array.isArray(parsed[0])) {
+        if (intent.isChart || intent.isInsights || intent.isDataQA) {
+          const headers = [...new Set(parsed.slice(0, 50).flatMap((item) => (item && typeof item === 'object' ? Object.keys(item) : [])))];
+          const rows = parsed.map((item) => headers.map((h) => String(item?.[h] ?? '')));
+          const profile = profileTabularData(headers, rows);
+          if (intent.isChart) return recommendChartsForDataset(name, profile, userText, intent, logThought);
+          if (intent.isInsights) return buildTabularInsightsReport(name, profile, logThought);
+          if (intent.isDataQA) {
+            const qaAnswer = answerTabularQuestion(name, profile, headers, rows, userText);
+            if (qaAnswer) return qaAnswer;
+          }
+        }
+      }
+
       const qTokens = tokenizeKeywords(userText);
       const deepHits = qTokens.length ? searchJsonDeep(parsed, qTokens) : [];
 
@@ -1423,9 +2154,15 @@
 
     const issues = [];
     if (/\beval\s*\(/.test(text)) issues.push('Uses `eval(...)` which is a security/performance risk.');
+    if (/\b(?:innerHTML|outerHTML|dangerouslySetInnerHTML)\b/.test(text)) {
+      issues.push('Direct HTML injection (`innerHTML` / `dangerouslySetInnerHTML`) — verify input sanitization to prevent XSS.');
+    }
     if (/except\s*:/.test(text)) issues.push('Contains bare `except:` clauses (prefer specific exception types).');
     if (/(?:api[_-]?key|secret|token)\s*[:=]\s*['"][A-Za-z0-9_\-]{16,}['"]/i.test(text)) {
       issues.push('Possible hardcoded secret/API key detected.');
+    }
+    if (/\basync\s+(?:function|def)\b/.test(text) && !/\bawait\b/.test(text)) {
+      issues.push('Declares `async` function(s) without any `await` expression.');
     }
     const consoleLogs = (text.match(/\bconsole\.log\s*\(/g) || []).length;
     if (consoleLogs >= 3) {
@@ -1435,6 +2172,19 @@
     const closes = (text.match(/\}/g) || []).length;
     if (ext !== 'py' && opens !== closes) {
       issues.push(`Unbalanced curly braces detected (${opens} \`{\` vs ${closes} \`}\`).`);
+    }
+
+    const intent = analyzeUserIntent(userText, true);
+    if (intent.isCodeTests && funcs.length > 0) {
+      const isPy = ext === 'py';
+      const testBlock = isPy
+        ? `\`\`\`python\nimport pytest\nfrom ${name.replace(/\.py$/, '')} import ${funcs.slice(0, 4).join(', ')}\n\n` +
+          funcs.slice(0, 4).map((fn) => `def test_${fn}_basic():\n    # TODO: arrange inputs and assert expected output\n    assert ${fn} is not None\n`).join('\n') +
+          '```'
+        : `\`\`\`javascript\nimport assert from 'node:assert/strict';\n// import { ${funcs.slice(0, 4).join(', ')} } from './${name}';\n\n` +
+          funcs.slice(0, 4).map((fn) => `// Test ${fn}\nassert.equal(typeof ${fn}, 'function');\n`).join('\n') +
+          '```';
+      return `### 🧪 Unit Test Starter for \`${name}\`\n\n**Detected Targets:** \`${funcs.join('`, `')}\`\n\n${testBlock}`;
     }
 
     const out = [
@@ -1499,17 +2249,33 @@
   function analyzeTextOrLogFile(name, text, userText) {
     const lines = text.split(/\r?\n/);
     const words = (text.match(/\S+/g) || []).length;
-    const isLog = name.endsWith('.log') || /\b(error|exception|traceback|warn)\b/i.test(userText);
+    const isLog = name.endsWith('.log') || /\b(error|exception|traceback|warn|cluster)\b/i.test(userText);
 
     if (isLog) {
       const errLines = lines
         .map((l, idx) => ({ num: idx + 1, text: l.trim() }))
-        .filter((x) => /\b(error|exception|fatal|fail|warn|traceback)\b/i.test(x.text))
-        .slice(0, 10);
+        .filter((x) => /\b(error|exception|fatal|fail|warn|traceback)\b/i.test(x.text));
       if (errLines.length > 0) {
+        const clusters = new Map();
+        for (const e of errLines) {
+          const sig = e.text
+            .replace(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s*/i, '')
+            .replace(/\b\d+\b/g, '<N>')
+            .slice(0, 110);
+          if (!clusters.has(sig)) {
+            clusters.set(sig, { sample: e.text.slice(0, 130), count: 0, firstLine: e.num, lastLine: e.num });
+          }
+          const c = clusters.get(sig);
+          c.count++;
+          c.lastLine = e.num;
+        }
+        const sortedClusters = [...clusters.values()].sort((a, b) => b.count - a.count).slice(0, 8);
         return (
-          `### 📋 ${name} (${lines.length} lines) — Log Errors/Warnings\n\n` +
-          '```\n' + errLines.map((e) => `L${e.num}: ${e.text.slice(0, 140)}`).join('\n') + '\n```'
+          `### 📋 ${name} (${lines.length} lines · ${errLines.length} error/warning lines)\n\n` +
+          '**Clustered Error Patterns:**\n' +
+          sortedClusters
+            .map((c) => `- **${c.count}×** (L${c.firstLine}${c.lastLine !== c.firstLine ? `–L${c.lastLine}` : ''}): \`${c.sample}\``)
+            .join('\n')
         );
       }
     }
@@ -1531,7 +2297,7 @@
     return parts.join('\n\n');
   }
 
-  async function inspectAttachments(history, userText) {
+  async function inspectAttachments(history, userText, logThought) {
     let atts = [];
     for (let i = history.length - 1; i >= 0; i--) {
       const m = history[i];
@@ -1590,9 +2356,9 @@
           reports.push(`📎 **${name}** (${att.mimeType || 'office document'}) — could not extract text locally.`);
         }
       } else if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) {
-        reports.push(analyzeCsvFile(name, decoded, userText));
+        reports.push(analyzeCsvFile(name, decoded, userText, logThought));
       } else if (lowerName.endsWith('.json') || att.mimeType === 'application/json') {
-        reports.push(analyzeJsonFile(name, decoded, userText));
+        reports.push(analyzeJsonFile(name, decoded, userText, logThought));
       } else if (/\.(js|ts|jsx|tsx|py|html|css|java|cpp|c|go|rs|sh|ps1|sql)$/i.test(lowerName)) {
         let rep = analyzeCodeFile(name, decoded, userText);
         if (decoded.length > 2500) {
@@ -2582,12 +3348,18 @@
     localTools.forEach((t) => logThought(`• Tool [${t.tool}] → ${t.result}`));
 
     const textUtilOut = tryTextUtility(userText);
-    const attachmentReports = await inspectAttachments(history, userText);
+    const attachmentReports = await inspectAttachments(history, userText, logThought);
     if (attachmentReports.length > 0) {
       logThought(`• Analyzed ${attachmentReports.length} attached file(s) locally.`);
     }
 
     const navIntent = detectNavigationIntent(userText);
+    await ensureDatasetPackLoaded();
+    const datasetExemplars = retrieveDatasetExemplars(userText, 3);
+    if (datasetExemplars.length > 0) {
+      logThought(`• Retrieved ${datasetExemplars.length} dataset reasoning exemplar(s) (top score ${datasetExemplars[0].score.toFixed(2)}).`);
+    }
+
     let webData = null;
     let navBlockedNotice = '';
     if (internetEnabled) {
@@ -2618,7 +3390,8 @@
         webData,
         chat.prismbotSummary || '',
         internetEnabled,
-        sessionFacts
+        sessionFacts,
+        datasetExemplars
       );
 
       if (runtime.settings && runtime.settings.prismbotWebGpu === true && isDesktopWebGpuEligible()) {
@@ -2675,6 +3448,14 @@
 
     if (domainAnswer && (!webData || (!webData.pageExcerpt && !webData.wikiSummary))) {
       sections.push(domainAnswer);
+    }
+
+    if (sections.length === 0 && datasetExemplars.length > 0 && datasetExemplars[0].score >= 0.55) {
+      const topEx = datasetExemplars[0];
+      if (topEx.thought) {
+        logThought(`• Dataset Reasoning Trace:\n${topEx.thought.slice(0, 800)}`);
+      }
+      sections.push(topEx.a);
     }
 
     if (matchedMemory.length > 0 && sections.length === 0) {
@@ -2761,6 +3542,109 @@
     return 'fast';
   }
 
+  // -------------------- Dataset Pack & Streaming <think> Parser --------------------
+  let datasetPack = [];
+  let datasetPackAttempted = false;
+
+  function loadDatasetPack(entries) {
+    if (!Array.isArray(entries)) return 0;
+    datasetPack = entries
+      .filter((e) => e && typeof e.q === 'string' && typeof e.a === 'string' && e.q.trim() && e.a.trim())
+      .map((e) => ({
+        q: e.q.trim(),
+        thought: typeof e.thought === 'string' ? e.thought.trim() : '',
+        a: e.a.trim(),
+        tags: Array.isArray(e.tags) ? e.tags : [],
+      }));
+    datasetPackAttempted = true;
+    return datasetPack.length;
+  }
+
+  function getDatasetPackCount() {
+    return datasetPack.length;
+  }
+
+  async function ensureDatasetPackLoaded() {
+    if (datasetPackAttempted || datasetPack.length > 0) return datasetPack.length;
+    datasetPackAttempted = true;
+    try {
+      const resp = await fetch('/prismbot-dataset-pack.json');
+      if (resp && resp.ok) {
+        const data = await resp.json();
+        return loadDatasetPack(data);
+      }
+    } catch {}
+    return datasetPack.length;
+  }
+
+  function retrieveDatasetExemplars(userText, limit = 3) {
+    if (!datasetPack.length) return [];
+    const qTokens = tokenizeKeywords(userText);
+    if (!qTokens.length) return [];
+    return datasetPack
+      .map((item) => ({ ...item, score: scoreOverlap(qTokens, `${item.q} ${item.tags.join(' ')}`) }))
+      .filter((item) => item.score >= 0.28)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+  }
+
+  function createThinkTagParser(onThought, onText) {
+    let inThink = false;
+    let pending = '';
+    return {
+      push(chunk) {
+        let buf = pending + String(chunk || '');
+        pending = '';
+        while (buf) {
+          const lower = buf.toLowerCase();
+          if (inThink) {
+            const closeIdx = lower.indexOf('</think>');
+            if (closeIdx !== -1) {
+              const part = buf.slice(0, closeIdx);
+              if (part) onThought(part);
+              inThink = false;
+              buf = buf.slice(closeIdx + 8);
+            } else {
+              const lt = buf.lastIndexOf('<');
+              if (lt !== -1 && '</think>'.startsWith(lower.slice(lt))) {
+                const part = buf.slice(0, lt);
+                if (part) onThought(part);
+                pending = buf.slice(lt);
+                break;
+              }
+              onThought(buf);
+              buf = '';
+            }
+          } else {
+            const openIdx = lower.indexOf('<think>');
+            if (openIdx !== -1) {
+              const part = buf.slice(0, openIdx);
+              if (part) onText(part);
+              inThink = true;
+              buf = buf.slice(openIdx + 7);
+            } else {
+              const lt = buf.lastIndexOf('<');
+              if (lt !== -1 && '<think>'.startsWith(lower.slice(lt))) {
+                const part = buf.slice(0, lt);
+                if (part) onText(part);
+                pending = buf.slice(lt);
+                break;
+              }
+              onText(buf);
+              buf = '';
+            }
+          }
+        }
+      },
+      end() {
+        if (!pending) return;
+        if (inThink) onThought(pending);
+        else onText(pending);
+        pending = '';
+      },
+    };
+  }
+
   function buildGroundedSystemPrompt(
     runtime,
     prefs,
@@ -2770,7 +3654,8 @@
     webData,
     rollingSummary = '',
     internetEnabled = false,
-    sessionFacts = []
+    sessionFacts = [],
+    datasetExemplars = []
   ) {
     const parts = [
       'You are PrismBot 2.0, an independent, accurate, and helpful AI assistant built into PrismChat (separate from Gemini). Ground your answers in the provided tool results, file analyses, and web sources.',
@@ -2789,6 +3674,15 @@
     }
     if (matchedMemory.length > 0) {
       parts.push('Relevant Memory:\n' + matchedMemory.map((m) => `- ${m}`).join('\n'));
+    }
+    if (datasetExemplars.length > 0) {
+      parts.push(
+        'Reasoning Exemplars (from curated training dataset):\n' +
+          datasetExemplars
+            .slice(0, 2)
+            .map((ex, i) => `Example ${i + 1}:\nQ: ${ex.q.slice(0, 220)}\n${ex.thought ? `Thought: ${ex.thought.slice(0, 350)}\n` : ''}A: ${ex.a.slice(0, 350)}`)
+            .join('\n---\n')
+      );
     }
     if (localTools.length > 0) {
       parts.push('Local Tool Results (verified):\n' + localTools.map((t) => `- ${t.tool}: ${t.result}`).join('\n'));
@@ -2897,7 +3791,7 @@
 
   async function streamDesktopWebGpu({ chat, assistantMsg, signal, runtime, systemPrompt, logThought, internetEnabled = false }) {
     if (!isDesktopWebGpuEligible()) return false;
-    const targetModel = runtime.settings?.prismbotWebGpuModel || 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
+    const targetModel = runtime.settings?.prismbotWebGpuModel || 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC';
     try {
       logThought(`4. Starting desktop WebGPU model (${targetModel})...`);
       emitWebGpuStatus({ loading: true, loaded: false, progress: 0, text: `Loading ${targetModel}...`, modelId: targetModel });
@@ -2946,18 +3840,35 @@
           stream: true,
         });
 
-        runtime.markThinkingDone(assistantMsg);
-        for await (const chunk of chunks) {
-          if (signal.aborted) break;
-          const delta = chunk.choices?.[0]?.delta?.content || '';
-          if (delta) {
-            turnText += delta;
+        let thoughtStarted = false;
+        const parser = createThinkTagParser(
+          (thoughtChunk) => {
+            if (runtime.showThinking) {
+              if (!thoughtStarted) {
+                thoughtStarted = true;
+                runtime.appendThoughtChunk(assistantMsg, '\n');
+              }
+              runtime.appendThoughtChunk(assistantMsg, thoughtChunk);
+              runtime.updateStreamingMessageDOM(assistantMsg);
+            }
+          },
+          (textChunk) => {
+            turnText += textChunk;
             if (!turnText.trimStart().startsWith('<tool')) {
+              if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
               assistantMsg.text = turnText;
               runtime.updateStreamingMessageDOM(assistantMsg);
             }
           }
+        );
+
+        for await (const chunk of chunks) {
+          if (signal.aborted) break;
+          const delta = chunk.choices?.[0]?.delta?.content || '';
+          if (delta) parser.push(delta);
         }
+        parser.end();
+        runtime.markThinkingDone(assistantMsg);
         if (signal.aborted) return true;
 
         const obs = turn === 0 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought) : null;
@@ -3103,5 +4014,8 @@
     clearLearnedFacts,
     unloadDesktopWebGpu,
     getDesktopWebGpuStatus,
+    loadDatasetPack,
+    getDatasetPackCount,
+    createThinkTagParser,
   };
 })();

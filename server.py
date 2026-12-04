@@ -544,7 +544,7 @@ def build_local_app_zip(root_dir=ROOT_DIR):
 class PrismChatHandler(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         if urllib.parse.urlsplit(self.path).path not in {
-            "/", "/index.html", "/app.js", "/styles.css", "/pet.js", "/pet-agent.js", "/prismbot.js"
+            "/", "/index.html", "/app.js", "/styles.css", "/pet.js", "/pet-agent.js", "/prismbot.js", "/prismbot-dataset-pack.json"
         }:
             self.send_error(404)
             return None
