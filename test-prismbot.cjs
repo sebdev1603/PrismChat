@@ -1429,5 +1429,132 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(casualWebFetchCount, 0);
   global.fetch = savedFetchCasual;
 
+  // 61. Thinking Modes Change Actual Budgets, Turns, and Selective 2nd-Pass Verification
+  async function runWithSpyEngine(promptText, mode, chunkSequencePerCall) {
+    const calls = [];
+    let callIdx = 0;
+    const msg = { id: 'a-mode-' + mode, role: 'assistant', text: '', thought: '' };
+    const engine = {
+      chat: {
+        completions: {
+          async create(req) {
+            calls.push({ max_tokens: req.max_tokens, messageCount: req.messages.length });
+            const chunks = chunkSequencePerCall[Math.min(callIdx, chunkSequencePerCall.length - 1)];
+            callIdx++;
+            return (async function* () {
+              for (const c of chunks) yield { choices: [{ delta: { content: c } }] };
+            })();
+          },
+        },
+      },
+    };
+    await PB.runChatStream({
+      chat: {
+        messages: [
+          { id: 'u-mode-' + mode, role: 'user', text: promptText, attachments: [] },
+          msg,
+        ],
+      },
+      assistantMsg: msg,
+      signal: { aborted: false },
+      runtime: {
+        useSearchGrounding: false,
+        showThinking: true,
+        settings: { prismbotThinkingMode: mode, prismbotWebGpuModel: 'auto' },
+        dotMemory: [],
+        webLlmEngine: engine,
+        appendThoughtChunk(m, t) { m.thought += t; },
+        updateStreamingMessageDOM() {},
+        markThinkingDone() {},
+      },
+    });
+    return { msg, calls };
+  }
+
+  const difficultPrompt = 'Compare merge sort and quicksort trade-offs, and also show a JavaScript example with edge cases.';
+  // Fast mode: 384 tokens, 1 turn, no 2nd verification pass even with unclosed fence
+  const fastRun = await runWithSpyEngine(difficultPrompt, 'fast', [['```js\nfunction sort(a) { return a; }']]);
+  assert.equal(fastRun.calls.length, 1);
+  assert.equal(fastRun.calls[0].max_tokens, 384);
+
+  // Deep mode with clean answer: 1536 tokens, ONLY 1 pass (no unnecessary 2nd pass)
+  const deepClean = await runWithSpyEngine(difficultPrompt, 'deep', [['Merge sort is O(n log n) worst-case.\n```js\nfunction sort(a){return a;}\n```']]);
+  assert.equal(deepClean.calls.length, 1);
+  assert.equal(deepClean.calls[0].max_tokens, 1536);
+
+  // Deep mode with detectable problem (unclosed code fence): triggers 1 targeted revision pass
+  const deepFix = await runWithSpyEngine(difficultPrompt, 'deep', [
+    ['```js\nfunction sort(a) { return a; }'],
+    ['```js\nfunction sort(a) { return a; }\n```'],
+  ]);
+  assert.equal(deepFix.calls.length, 2);
+  assert.equal(deepFix.calls[0].max_tokens, 1536);
+  assert.equal(deepFix.msg.text, '```js\nfunction sort(a) { return a; }\n```');
+
+  // Balanced mode on medium-complexity explanation: 1024 tokens
+  const medPrompt = 'How does a TLS handshake authenticate a server certificate and negotiate session keys?';
+  const balRun = await runWithSpyEngine(medPrompt, 'balanced', [['TLS uses X.509 certificates and asymmetric key exchange.']]);
+  assert.equal(balRun.calls.length, 1);
+  assert.equal(balRun.calls[0].max_tokens, 1024);
+
+  // Simple calculation without injected engine skips LLM in all modes (deterministic fast-path)
+  const simpleCalcDeep = await ask('128 + 256', [], { settings: { prismbotThinkingMode: 'deep' } });
+  assert.equal(simpleCalcDeep.assistantMsg.prismbotRoute.skipModel, true);
+  assert.equal(simpleCalcDeep.assistantMsg.prismbotBrain, 'builtin');
+  assert.equal(PB.planReasoning({ userText: '128 + 256', route: simpleCalcDeep.assistantMsg.prismbotRoute, mode: 'deep' }).budget.maxTurns, 0);
+  assert.match(simpleCalcDeep.assistantMsg.text, /384/);
+
+  // 62. Split <think> Tags Across Chunks & Mid-Generation Cancellation Keep Reasoning Hidden
+  const splitTexts = [];
+  const splitThoughts = [];
+  const splitParser = PB.createThinkTagParser(
+    (t) => splitThoughts.push(t),
+    (t) => splitTexts.push(t)
+  );
+  for (const ch of ['<t', 'hink>secret ', 'trace</th', 'ink>Visible ', 'answer', '<thi']) {
+    splitParser.push(ch);
+  }
+  splitParser.end();
+  assert.equal(splitThoughts.join(''), 'secret trace');
+  assert.equal(splitTexts.join(''), 'Visible answer');
+
+  const midAbortController = new AbortController();
+  const midAbortMsg = { id: 'a-mid-abort', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-mid-abort', role: 'user', text: 'Explain CAP theorem trade-offs.', attachments: [] },
+        midAbortMsg,
+      ],
+    },
+    assistantMsg: midAbortMsg,
+    signal: midAbortController.signal,
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: true,
+      settings: { prismbotThinkingMode: 'deep', prismbotWebGpuModel: 'auto' },
+      dotMemory: [],
+      webLlmEngine: {
+        chat: {
+          completions: {
+            async create() {
+              return (async function* () {
+                yield { choices: [{ delta: { content: '<th' } }] };
+                yield { choices: [{ delta: { content: 'ink>internal secret step' } }] };
+                midAbortController.abort();
+                yield { choices: [{ delta: { content: ' should not leak</think>Public' } }] };
+              })();
+            },
+          },
+        },
+      },
+      appendThoughtChunk(m, t) { m.thought += t; },
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(midAbortMsg.text, '');
+  assert.doesNotMatch(midAbortMsg.text, /internal secret/i);
+
   console.log('All PrismBot 2.0 tests passed!');
 })();

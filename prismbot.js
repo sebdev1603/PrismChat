@@ -3506,8 +3506,14 @@
       },
       end() {
         if (!pending) return;
-        if (inThink) onThought(pending);
-        else onText(pending);
+        const lowerPending = pending.toLowerCase();
+        if (inThink) {
+          if (!'</think>'.startsWith(lowerPending)) {
+            onThought(pending);
+          }
+        } else if (!'<think>'.startsWith(lowerPending) && !'</think>'.startsWith(lowerPending)) {
+          onText(pending);
+        }
         pending = '';
       },
     };
@@ -3849,7 +3855,8 @@
 
     const reasoningApi = typeof window !== 'undefined' ? window.PrismBotReasoning : null;
     const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
-    const maxTurns = Math.max(injectedEngine ? 2 : 1, reasoningPlan?.budget?.maxTurns || 3);
+    const budgetTurns = Number(reasoningPlan?.budget?.maxTurns || 0);
+    const maxTurns = budgetTurns > 0 ? budgetTurns : (injectedEngine ? 2 : 3);
     const maxTokens = reasoningPlan?.budget?.maxTokens || 1024;
     const temperature = runtime.settings?.temperature ?? route?.suggestedTemperature ?? 0.6;
     const webGpuCandidates = candidates.filter((c) => c.backend === 'webgpu');
@@ -3934,7 +3941,11 @@
             }
             parser.end();
             runtime.markThinkingDone(assistantMsg);
-            if (signal?.aborted) return { ok: false, aborted: true };
+            if (signal?.aborted) {
+              assistantMsg.text = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
+              runtime.updateStreamingMessageDOM(assistantMsg);
+              return { ok: false, aborted: true };
+            }
 
             const obs = turn < maxTurns - 1 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought, workflowState, chat) : null;
             if (signal?.aborted) return { ok: false, aborted: true };

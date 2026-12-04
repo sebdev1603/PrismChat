@@ -1976,17 +1976,30 @@
       // Strip huge base64 payloads from persisted history to avoid localStorage quota errors
       const compact = state.chats.map((chat) => ({
         ...chat,
-        messages: chat.messages.map((m) => ({
-          ...m,
-          attachments: m.attachments
-            ? m.attachments.map((a) => ({
-                name: a.name,
-                mimeType: a.mimeType,
-                // Keep small thumbnails only
-                previewUrl: a.previewUrl && a.previewUrl.length < 150000 ? a.previewUrl : '',
-              }))
-            : undefined,
-        })),
+        messages: chat.messages.map((m) => {
+          const isPrismbotMsg = m.model === 'prismbot' || Boolean(m.prismbotBrain);
+          const cleanText =
+            isPrismbotMsg && window.PrismBot?.sanitizePublicAnswer
+              ? window.PrismBot.sanitizePublicAnswer(m.text || '')
+              : m.text;
+          const entry = {
+            ...m,
+            text: cleanText,
+            attachments: m.attachments
+              ? m.attachments.map((a) => ({
+                  name: a.name,
+                  mimeType: a.mimeType,
+                  // Keep small thumbnails only
+                  previewUrl: a.previewUrl && a.previewUrl.length < 150000 ? a.previewUrl : '',
+                }))
+              : undefined,
+          };
+          if (isPrismbotMsg) {
+            delete entry.thought;
+            delete entry.prismbotReasoning;
+          }
+          return entry;
+        }),
       }));
       localStorage.setItem(getChatStorageKey(), JSON.stringify(compact));
     } catch {
@@ -2278,7 +2291,12 @@
       copyBtn.className = 'msg-action-btn';
       copyBtn.textContent = 'Copy';
       copyBtn.addEventListener('click', () => {
-        navigator.clipboard.writeText(msg.text || '');
+        const isPrismbotMsg = msg.model === 'prismbot' || Boolean(msg.prismbotBrain);
+        const textToCopy =
+          isPrismbotMsg && window.PrismBot?.sanitizePublicAnswer
+            ? window.PrismBot.sanitizePublicAnswer(msg.text || '')
+            : (msg.text || '');
+        navigator.clipboard.writeText(textToCopy);
         showToast('Copied to clipboard');
       });
 
