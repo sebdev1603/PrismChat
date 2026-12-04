@@ -258,7 +258,7 @@
       systemPrompt: '',
       prismbotTraining: '',
       prismbotWebGpu: false,
-      prismbotWebGpuModel: 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC',
+      prismbotWebGpuModel: 'auto',
       temperature: 0.7,
       autoFallback: true,
     },
@@ -3682,7 +3682,7 @@
       els.prismbotWebGpuCheckbox.checked = webGpuEligible && state.settings.prismbotWebGpu === true;
     }
     if (els.prismbotWebGpuModel) {
-      els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC';
+      els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'auto';
     }
     if (webGpuEligible) {
       updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
@@ -3719,7 +3719,7 @@
     }
     if (els.prismbotWebGpuModel) {
       state.settings.prismbotWebGpuModel =
-        els.prismbotWebGpuModel.value || 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC';
+        els.prismbotWebGpuModel.value || 'auto';
     }
     state.settings.temperature = parseFloat(els.temperatureRange.value) || 0.7;
     state.settings.autoFallback = els.settingsAutoFallback.checked;
