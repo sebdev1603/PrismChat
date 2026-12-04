@@ -438,12 +438,10 @@
                 <span>Attach</span>
               </button>
 
-              <button type="button" id="search-grounding-btn" class="tool-pill" title="Toggle Google Search grounding" aria-pressed="false">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-                </svg>
-                <span>Search</span>
-              </button>
+              <label id="search-grounding-btn" class="tool-pill internet-pill" title="Allow PrismBot &amp; models to access the internet">
+                <input type="checkbox" id="internet-access-checkbox" />
+                <span>🌐 Internet</span>
+              </label>
 
               <button type="button" id="thinking-toggle-btn" class="tool-pill active" title="Show AI thinking & reasoning process" aria-pressed="true">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -563,6 +561,17 @@
         <div class="form-group">
           <label for="system-prompt-input">Custom System Instructions</label>
           <textarea id="system-prompt-input" rows="3" placeholder="e.g., Be concise, friendly, and include working code examples when relevant."></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="prismbot-training-input">PrismBot Training &amp; Custom Rules</label>
+          <textarea id="prismbot-training-input" rows="2" placeholder="Train PrismBot for your daily workflow... e.g. 'Always give bullet-point action items, write TypeScript, keep answers under 150 words.'"></textarea>
+          <div class="prismbot-train-chips">
+            <button type="button" class="pet-prompt-chip prismbot-train-chip" data-train-rule="Act as an efficient daily assistant: lead with a 1-sentence TL;DR, then clear bulleted action items.">Daily Assistant</button>
+            <button type="button" class="pet-prompt-chip prismbot-train-chip" data-train-rule="Act as a senior coding partner: give clean, runnable code first, explain edge cases briefly, no filler.">Coding Partner</button>
+            <button type="button" class="pet-prompt-chip prismbot-train-chip" data-train-rule="Act as a patient study tutor: break concepts into step-by-step analogies and include a quick practice check.">Study Tutor</button>
+            <button type="button" class="pet-prompt-chip prismbot-train-chip" data-train-rule="Be ultra-concise and direct. Use tables or bullet points instead of long paragraphs.">Concise &amp; Direct</button>
+          </div>
         </div>
 
         <div class="form-group temp-control">
@@ -880,6 +889,7 @@
 
   <script src="pet.js"></script>
   <script src="pet-agent.js"></script>
+  <script src="prismbot.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

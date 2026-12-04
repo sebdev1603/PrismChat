@@ -6,13 +6,16 @@ credentials, and frontier model usage (Gemini 4 Neon, Argon, Carbon) stay
 """
 
 import asyncio
+import html
 import http.server
 import importlib.util
 import io
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -45,12 +48,148 @@ LOCAL_BUNDLE_FILES = [
     "styles.css",
     "pet.js",
     "pet-agent.js",
+    "prismbot.js",
     "app.js",
     "launch-local.bat",
     "launch-local.sh",
     "requirements-local.txt",
     "README.md",
 ]
+
+
+def _is_safe_public_url(target_url):
+    try:
+        parsed = urllib.parse.urlparse(target_url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:
+        return False
+    for info in infos:
+        ip_str = info[4][0].split("%")[0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            ):
+                return False
+        except ValueError:
+            return False
+    return True
+
+
+def _strip_html_text(raw_html):
+    text = re.sub(r"<(script|style|noscript|svg)[^>]*>[\s\S]*?</\1>", " ", raw_html, flags=re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def run_prismbot_search(query="", target_url="", max_results=5):
+    results = []
+    seen_urls = set()
+    page_title = ""
+    page_excerpt = ""
+
+    if target_url and _is_safe_public_url(target_url):
+        try:
+            req = urllib.request.Request(
+                target_url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; PrismBot/1.0)"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if "text/" in ctype or "json" in ctype or "xml" in ctype or not ctype:
+                    raw_bytes = resp.read(120000)
+                    raw_str = raw_bytes.decode("utf-8", errors="ignore")
+                    title_m = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_str, flags=re.I)
+                    if title_m:
+                        page_title = _strip_html_text(title_m.group(1))[:160]
+                    page_excerpt = _strip_html_text(raw_str)[:3500]
+        except Exception:
+            pass
+
+    clean_q = (query or "").strip()
+    if clean_q:
+        try:
+            ddg_url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(clean_q)
+            req = urllib.request.Request(
+                ddg_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                ddg_html = resp.read(250000).decode("utf-8", errors="ignore")
+            links = re.findall(
+                r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>',
+                ddg_html,
+                flags=re.I,
+            )
+            snippets = re.findall(
+                r'class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)</(?:a|div|span)>',
+                ddg_html,
+                flags=re.I,
+            )
+            for idx, (href, raw_title) in enumerate(links):
+                actual_url = html.unescape(href)
+                if "uddg=" in actual_url:
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(actual_url).query)
+                    if qs.get("uddg"):
+                        actual_url = qs["uddg"][0]
+                if not actual_url.startswith(("http://", "https://")) or actual_url in seen_urls:
+                    continue
+                seen_urls.add(actual_url)
+                title = _strip_html_text(raw_title)[:180] or actual_url
+                snip = _strip_html_text(snippets[idx])[:320] if idx < len(snippets) else ""
+                results.append({"title": title, "url": actual_url, "snippet": snip, "source": "web"})
+                if len(results) >= max_results:
+                    break
+        except Exception:
+            pass
+
+        if len(results) < max_results:
+            try:
+                wiki_url = (
+                    "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch="
+                    + urllib.parse.quote_plus(clean_q)
+                    + "&utf8=&format=json&srlimit=3"
+                )
+                req = urllib.request.Request(wiki_url, headers={"User-Agent": "PrismBot/1.0"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    wdata = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                for item in wdata.get("query", {}).get("search", []):
+                    title = item.get("title") or ""
+                    w_link = "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"))
+                    if w_link in seen_urls or not title:
+                        continue
+                    seen_urls.add(w_link)
+                    snip = _strip_html_text(item.get("snippet") or "")[:300]
+                    results.append({"title": f"{title} — Wikipedia", "url": w_link, "snippet": snip, "source": "wikipedia"})
+                    if len(results) >= max_results:
+                        break
+            except Exception:
+                pass
+
+    return {
+        "ok": True,
+        "query": clean_q,
+        "results": results[:max_results],
+        "pageTitle": page_title,
+        "pageExcerpt": page_excerpt,
+    }
 
 
 def get_antigravity_status():
@@ -404,6 +543,10 @@ class LocalPrismChatHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_openai_chat()
             return
 
+        if path == "/api/prismbot/search":
+            self._handle_prismbot_search()
+            return
+
         if path == "/api/dot/tasks":
             self._handle_dot_create_task()
             return
@@ -421,6 +564,16 @@ class LocalPrismChatHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         self._send_json(404, {"error": "Not found"})
+
+    def _handle_prismbot_search(self):
+        try:
+            body = self._read_json_body()
+        except Exception:
+            body = {}
+        query = str(body.get("query") or "")
+        target_url = str(body.get("url") or "").strip()
+        max_results = max(1, min(8, int(body.get("maxResults") or 5)))
+        self._send_json(200, run_prismbot_search(query=query, target_url=target_url, max_results=max_results))
 
     def _handle_antigravity_login(self):
         status = get_antigravity_status()

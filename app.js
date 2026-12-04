@@ -15,6 +15,12 @@
       tier: 'auto',
     },
     {
+      id: 'prismbot',
+      label: 'PrismBot',
+      description: 'Trained day-to-day AI agent with optional live Internet access & tools',
+      tier: 'agent',
+    },
+    {
       id: 'gemini-3.5-flash-lite',
       label: 'Fast (Flash-Lite)',
       description: 'Quick everyday answers — works even without signing in',
@@ -248,6 +254,7 @@
     abortController: null,
     settings: {
       systemPrompt: '',
+      prismbotTraining: '',
       temperature: 0.7,
       autoFallback: true,
     },
@@ -432,12 +439,14 @@
     fileInput: $('file-input'),
     attachBtn: $('attach-btn'),
     searchGroundingBtn: $('search-grounding-btn'),
+    internetAccessCheckbox: $('internet-access-checkbox'),
     thinkingToggleBtn: $('thinking-toggle-btn'),
     sendBtn: $('send-btn'),
     stopBtn: $('stop-btn'),
 
     settingsModal: $('settings-modal'),
     systemPromptInput: $('system-prompt-input'),
+    prismbotTrainingInput: $('prismbot-training-input'),
     temperatureRange: $('temperature-range'),
     temperatureValue: $('temperature-value'),
     temperatureBadge: $('temperature-badge'),
@@ -1041,12 +1050,23 @@
       }
     });
 
-    // Google Search grounding toggle
-    els.searchGroundingBtn.addEventListener('click', () => {
-      state.useSearchGrounding = !state.useSearchGrounding;
-      els.searchGroundingBtn.classList.toggle('active', state.useSearchGrounding);
-      els.searchGroundingBtn.setAttribute('aria-pressed', String(state.useSearchGrounding));
-      showToast(state.useSearchGrounding ? 'Google Search grounding enabled' : 'Google Search grounding disabled');
+    // Internet access checkbox (used by PrismBot & Gemini Search grounding)
+    if (els.internetAccessCheckbox) {
+      els.internetAccessCheckbox.addEventListener('change', () => {
+        state.useSearchGrounding = els.internetAccessCheckbox.checked;
+        els.searchGroundingBtn.classList.toggle('active', state.useSearchGrounding);
+        showToast(state.useSearchGrounding ? 'Internet access enabled' : 'Internet access disabled');
+      });
+    }
+
+    document.querySelectorAll('.prismbot-train-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        if (!els.prismbotTrainingInput) return;
+        const rule = chip.dataset.trainRule || '';
+        const cur = els.prismbotTrainingInput.value.trim();
+        els.prismbotTrainingInput.value = cur ? `${cur}\n${rule}` : rule;
+        els.prismbotTrainingInput.focus();
+      });
     });
 
     // AI Thinking / Reasoning toggle
@@ -1787,6 +1807,9 @@
       if (model.id === 'auto') {
         badge.className = 'model-badge auto';
         badge.textContent = 'Auto';
+      } else if (model.tier === 'agent') {
+        badge.className = 'model-badge agent';
+        badge.textContent = 'Agent';
       } else if (isOpenAiModel) {
         if (needsOpenAiKey) {
           badge.className = 'model-badge signin';
@@ -2776,6 +2799,36 @@
     state.abortController = new AbortController();
 
     const targetModelId = assistantMsg.model || state.selectedModel;
+    if (targetModelId === 'prismbot' && window.PrismBot) {
+      await window.PrismBot.runChatStream({
+        chat,
+        assistantMsg,
+        signal: state.abortController.signal,
+        runtime: {
+          authMode: state.authMode,
+          guestLive: state.guestLive,
+          apiKey: state.apiKey,
+          accessToken: state.accessToken,
+          gcpProjectId: state.gcpProjectId,
+          openaiProvider: state.openaiProvider,
+          openaiBaseUrl: state.openaiBaseUrl,
+          openaiApiKey: state.openaiApiKey,
+          useSearchGrounding: state.useSearchGrounding,
+          showThinking: state.showThinking,
+          settings: state.settings,
+          OPENAI_PROVIDERS,
+          GEMINI_API_BASE,
+          buildGeminiRequest,
+          buildEffectiveSystemPrompt,
+          appendThoughtChunk,
+          markThinkingDone,
+          updateStreamingMessageDOM,
+        },
+      });
+      finishStream(chat, assistantMsg);
+      return;
+    }
+
     const targetModelObj = state.models.find((m) => m.id === targetModelId);
     if (
       targetModelObj?.provider === 'openai' ||
@@ -3483,6 +3536,9 @@
   function openSettingsModal() {
     const isLoggedOut = state.authMode === 'guest' || state.authMode === 'demo';
     els.systemPromptInput.value = state.settings.systemPrompt || '';
+    if (els.prismbotTrainingInput) {
+      els.prismbotTrainingInput.value = state.settings.prismbotTraining || '';
+    }
     const tempVal = state.settings.temperature ?? 0.7;
     els.temperatureRange.value = String(tempVal);
     updateTemperatureUI(tempVal);
@@ -3506,6 +3562,9 @@
     const isLoggedOut = state.authMode === 'guest' || state.authMode === 'demo';
     const prevApiKey = state.apiKey;
     state.settings.systemPrompt = els.systemPromptInput.value;
+    if (els.prismbotTrainingInput) {
+      state.settings.prismbotTraining = els.prismbotTrainingInput.value;
+    }
     state.settings.temperature = parseFloat(els.temperatureRange.value) || 0.7;
     state.settings.autoFallback = els.settingsAutoFallback.checked;
     state.gcpProjectId = els.settingsGcpProject.value.trim();

@@ -843,6 +843,15 @@ button {
   color: #6d28d9;
 }
 
+.model-badge.agent {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(124, 156, 255, 0.24));
+  color: #38bdf8;
+}
+
+[data-theme="light"] .model-badge.agent {
+  color: #0284c7;
+}
+
 .topbar-signin-btn {
   background: var(--text-primary);
   color: var(--bg-main);
@@ -1510,6 +1519,26 @@ button {
   background: var(--accent-bg);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.internet-pill {
+  cursor: pointer;
+  user-select: none;
+}
+
+.internet-pill input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.prismbot-train-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
 }
 
 .send-btn {
