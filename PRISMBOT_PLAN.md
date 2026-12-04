@@ -1,6 +1,26 @@
 # PrismBot v3 Architecture & Implementation Tracker (`PRISMBOT_PLAN.md`)
 
-> **Status:** Planning & Tracking Document (No application code modified yet)  
+## Current architecture review
+
+Audited the development branch at `72a9c0b`. The original design and historical measurements follow this review. Treat model speeds, memory budgets and comparisons with named assistants in that design as hypotheses until measured on a specific browser and device.
+
+| Area | Finding in this checkout | Implementation and acceptance check |
+| --- | --- | --- |
+| Inference boundary | After WebGPU and the settings-gated WASM path, `runChatStream` calls `streamServerOpenWeights` with grounded conversation context. The app also passes unrelated provider credentials to the PrismBot runtime. | Make local generation the only PrismBot inference path. Supply only the settings and callbacks it consumes. Capture outbound requests during success, model-load failure and cancellation. |
+| Model choice and reasoning | The inference catalog uses memory and storage estimates. A device capability tier alone cannot establish quality, and a registered model can still fail to load. Mocked engines exercise tool flow without testing model judgment. | Measure compatible weights on identical held-out tasks, recording license, runtime version, bytes, browser and device. Select among successful loads. Use tool observations for arithmetic and reserve a second pass for detectable errors. |
+| Context and documents | Conversation summaries retain short character slices. Retrieval scans older messages. The RAG module shares one chunk collection and rebuilds corpus statistics on indexing. Bounds apply after chunk construction. | Scope private documents to their conversation, retrieve citations with the answer, and bound ingestion before embedding. Test two chats with identically named attachments, conflicting evidence and a long file. |
+| Memory and tools | Memory uses hashed features and a localStorage mirror. Semantic retrieval and durable writes need tests beyond the mocked database. Tool timeouts bound the wait for a handler and require a separate cancellation path for its underlying operation. | Exercise reopen, edits, eviction and deletion in IndexedDB. Verify that cancelled work cannot publish late results. Use static code checks only for user-supplied programs. |
+| Browser integration | The HTML loads the context module twice. Node tests import modules directly and can pass despite browser bootstrap errors. Both Python launchers maintain their own asset lists. | Load the real page through each launcher. Exercise send, stop, reload and offline model reuse. Keep other chat providers on their existing entry points. |
+| Training and evaluation | Training builds text from a single extracted question and answer. The benchmark shims timers, estimates tokens from text and samples the Node heap. Those figures cannot measure GPU memory or neural decoding speed. | Keep the original baseline. Separate tool-only, simulated-runtime and real-model results. Use licensed, deduplicated conversations, native chat templates and an independent evaluation split. |
+
+**Target message flow.** The UI passes the current chat and cancellation signal to the router. Exact tools return verified results directly. For open-ended requests, the context manager assembles a bounded prompt from the user's instructions, relevant local memories and attributed document excerpts. A browser worker owns one active model. It streams generated text and can request a bounded, validated tool call. If the local model is unavailable, the UI identifies which local operations still work. Web retrieval requires the existing user opt-in.
+
+**Verification order.** Establish the independent baseline before changing generation. Then verify the inference boundary, measure candidate models, and work through routing, reasoning, tools, memory and retrieval. Specialist accuracy, performance and mobile/offline checks follow. Record training or device measurements only when actually run. Keep each prompt's changes independently reviewable.
+
+At the audit revision, `node test-prismbot.cjs` and `node test-pet.cjs` both passed. These are Node regression checks. Browser generation and model downloads require separate measurements.
+
+## Original design and implementation history
+
 > **Goal:** Transform PrismBot into a genuinely intelligent, general-purpose, browser-native AI assistant inspired by **Gemini Hydrogen 4** and **Luna 6**—prioritizing reasoning, coding, conversation understanding, accuracy, memory, tool usage, and performance without mandatory backend services or paid APIs.
 
 ---
