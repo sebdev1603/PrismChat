@@ -12,13 +12,22 @@
   const PIVOT_PATTERN = /\b(by the way|new topic|changing subject|change the subject|unrelated question|switching gears|on a different note)\b/i;
   const ANAPHORA_PATTERN = /\b(it|its|that|this|them|those|these|the previous one|the code above|above code|that number|that result)\b/i;
 
+  function msgFingerprint(m) {
+    if (!m) return 'null';
+    const txt = String(m.text || '');
+    return `${m.id || ''}:${m.role || ''}:${txt.length}:${txt.slice(0, 40)}:${txt.slice(-20)}`;
+  }
+
   function getOrCreateState(chat) {
     if (!chat || typeof chat !== 'object') {
       return {
         summarizedUpTo: 0,
         summaryLines: [],
+        summaryFingerprints: [],
         instructionsScannedUpTo: 0,
+        instructionFingerprints: [],
         activeInstructions: [],
+        supersededInstructions: [],
         corrections: [],
         lastEntities: [],
         lastIntent: null,
@@ -29,13 +38,25 @@
       chat.prismbotContextState = {
         summarizedUpTo: 0,
         summaryLines: [],
+        summaryFingerprints: [],
         instructionsScannedUpTo: 0,
+        instructionFingerprints: [],
         activeInstructions: [],
+        supersededInstructions: [],
         corrections: [],
         lastEntities: [],
         lastIntent: null,
         lastTopicTokens: [],
       };
+    }
+    if (!Array.isArray(chat.prismbotContextState.summaryFingerprints)) {
+      chat.prismbotContextState.summaryFingerprints = [];
+    }
+    if (!Array.isArray(chat.prismbotContextState.instructionFingerprints)) {
+      chat.prismbotContextState.instructionFingerprints = [];
+    }
+    if (!Array.isArray(chat.prismbotContextState.supersededInstructions)) {
+      chat.prismbotContextState.supersededInstructions = [];
     }
     return chat.prismbotContextState;
   }
@@ -70,21 +91,42 @@
     const state = getOrCreateState(chat);
     const targetEnd = Math.max(0, msgs.length - keepRecent);
 
+    let invalidated = targetEnd < state.summarizedUpTo;
+    if (!invalidated && state.summaryFingerprints.length > 0) {
+      for (let i = 0; i < state.summarizedUpTo; i++) {
+        if (msgFingerprint(msgs[i]) !== state.summaryFingerprints[i]) {
+          invalidated = true;
+          break;
+        }
+      }
+    }
+    if (invalidated) {
+      state.summarizedUpTo = 0;
+      state.summaryLines = [];
+      state.summaryFingerprints = [];
+      if (chat) chat.prismbotSummary = '';
+    }
+
     if (targetEnd <= state.summarizedUpTo) {
       const existing = state.summaryLines.join('\n').slice(0, maxSummaryChars);
-      if (chat && existing) chat.prismbotSummary = existing;
+      if (chat) chat.prismbotSummary = existing;
       return {
         summary: existing || chat?.prismbotSummary || '',
         processedDelta: 0,
         summarizedUpTo: state.summarizedUpTo,
+        rebuilt: invalidated,
       };
     }
 
+    const supersededSet = new Set((state.supersededInstructions || []).map((s) => s.toLowerCase()));
     const seen = new Set(state.summaryLines);
     let processedDelta = 0;
 
     for (let i = state.summarizedUpTo; i < targetEnd; i++) {
       processedDelta++;
+      state.summaryFingerprints[i] = msgFingerprint(msgs[i]);
+      const rawTxt = String(msgs[i]?.text || '').trim().toLowerCase();
+      if (msgs[i]?.role === 'user' && supersededSet.has(rawTxt)) continue;
       const line = compactMessageForSummary(msgs[i]);
       if (line && !seen.has(line)) {
         seen.add(line);
@@ -109,6 +151,7 @@
       summary,
       processedDelta,
       summarizedUpTo: state.summarizedUpTo,
+      rebuilt: invalidated,
     };
   }
 
@@ -123,10 +166,36 @@
 
   function extractActiveInstructions(messages = [], state = null) {
     const st = state || getOrCreateState(null);
+    let invalidated = messages.length < (st.instructionsScannedUpTo || 0);
+    if (!invalidated && st.instructionFingerprints.length > 0) {
+      const checkLen = Math.min(st.instructionsScannedUpTo || 0, messages.length);
+      for (let i = 0; i < checkLen; i++) {
+        if (msgFingerprint(messages[i]) !== st.instructionFingerprints[i]) {
+          invalidated = true;
+          break;
+        }
+      }
+    }
+    if (invalidated) {
+      st.instructionsScannedUpTo = 0;
+      st.instructionFingerprints = [];
+      st.activeInstructions = [];
+      st.supersededInstructions = [];
+    }
+    if (!Array.isArray(st.supersededInstructions)) st.supersededInstructions = [];
+
+    const markSuperseded = (instText) => {
+      const low = String(instText || '').trim().toLowerCase();
+      if (low && !st.supersededInstructions.includes(low)) {
+        st.supersededInstructions.push(low);
+      }
+    };
+
     const start = Math.min(st.instructionsScannedUpTo || 0, messages.length);
 
     for (let i = start; i < messages.length; i++) {
       const m = messages[i];
+      st.instructionFingerprints[i] = msgFingerprint(m);
       if (!m || m.role !== 'user') continue;
       const raw = String(m.text || '').trim();
       if (!raw || raw.length > 320) continue;
@@ -135,15 +204,30 @@
       if (cancelMatch) {
         const clause = cancelMatch[1].trim();
         const cancelTokens = tokenize(clause).slice(0, 3);
+        const cancelSlot = extractInstructionSlot(clause);
         st.activeInstructions = st.activeInstructions.filter((inst) => {
           const low = inst.toLowerCase();
-          return !cancelTokens.some((tok) => low.includes(tok));
+          const drop = (cancelSlot && extractInstructionSlot(inst) === cancelSlot) || cancelTokens.some((tok) => low.includes(tok));
+          if (drop) markSuperseded(inst);
+          return !drop;
         });
         const andFollow = clause.match(/\b(?:and|instead)\s+(.{3,100})$/i);
-        if (andFollow) {
-          st.activeInstructions.push(andFollow[1].trim());
+        let replacement = '';
+        if (andFollow && !/^instead$/i.test(andFollow[1].trim())) {
+          replacement = andFollow[1].trim();
         } else if (/^switch\s+to/i.test(cancelMatch[0])) {
-          st.activeInstructions.push(`Use ${clause}`);
+          replacement = `Use ${clause.replace(/\s+instead[.!]?$/i, '').trim()}`;
+        }
+        if (replacement) {
+          const repSlot = extractInstructionSlot(replacement);
+          if (repSlot) {
+            st.activeInstructions = st.activeInstructions.filter((prev) => {
+              const drop = extractInstructionSlot(prev) === repSlot;
+              if (drop) markSuperseded(prev);
+              return !drop;
+            });
+          }
+          st.activeInstructions.push(replacement);
         }
         continue;
       }
@@ -153,7 +237,11 @@
         const cleanInst = raw.replace(/^(?:from\s+now\s+on,?\s*)/i, '').trim();
         const slot = extractInstructionSlot(cleanInst);
         if (slot) {
-          st.activeInstructions = st.activeInstructions.filter((prev) => extractInstructionSlot(prev) !== slot);
+          st.activeInstructions = st.activeInstructions.filter((prev) => {
+            const drop = extractInstructionSlot(prev) === slot;
+            if (drop) markSuperseded(prev);
+            return !drop;
+          });
         }
         if (!st.activeInstructions.includes(cleanInst)) {
           st.activeInstructions.push(cleanInst);
@@ -172,7 +260,7 @@
     const raw = String(userText || '').trim();
     const st = state || getOrCreateState(null);
 
-    const notXY = raw.match(/^(?:no,?\s*)?(?:i\s+meant\s+)?([a-zA-Z0-9_+#.-]+)\s*,\s*not\s+([a-zA-Z0-9_+#.-]+)/i);
+    const notXY = raw.match(/^(?:actually,?\s*|no,?\s*)?(?:i\s+meant\s+)?([a-zA-Z0-9_+#.-]+)\s*,\s*not\s+([a-zA-Z0-9_+#.-]+)/i);
     if (notXY) {
       const rec = { isCorrection: true, correctedTo: notXY[1].trim(), correctedFrom: notXY[2].trim(), raw };
       st.corrections = [...(st.corrections || []), rec].slice(-5);
@@ -329,19 +417,31 @@
     { route = null, keepRecent = 6, maxSummaryChars = 900, maxRetrievedChars = 650 } = {}
   ) {
     const msgs = Array.isArray(chat?.messages) ? chat.messages : [];
-    const history = msgs.filter((m) => m && m.text && m.text.trim() !== String(userText || '').trim() || msgs.indexOf(m) < msgs.length - 1);
+    const nonEmptyMsgs = msgs.filter((m) => m && String(m.text || '').trim().length > 0);
+    const trimmedUser = String(userText || '').trim();
+    const lastNonEmpty = nonEmptyMsgs[nonEmptyMsgs.length - 1];
+    const hasTrailingCurrentUser =
+      lastNonEmpty && lastNonEmpty.role === 'user' && String(lastNonEmpty.text || '').trim() === trimmedUser;
+    const history = hasTrailingCurrentUser ? nonEmptyMsgs.slice(0, -1) : nonEmptyMsgs;
     const state = getOrCreateState(chat);
 
+    const activeInstructions = extractActiveInstructions(nonEmptyMsgs, state);
+    if (Array.isArray(state.supersededInstructions) && state.supersededInstructions.length > 0 && Array.isArray(state.summaryLines)) {
+      const supSet = new Set(state.supersededInstructions);
+      state.summaryLines = state.summaryLines.filter((line) => {
+        const body = line.replace(/^- User:\s*/i, '').trim().toLowerCase();
+        return !supSet.has(body);
+      });
+    }
     const summaryInfo = updateIncrementalSummary(chat, { keepRecent, maxSummaryChars });
-    const activeInstructions = extractActiveInstructions(msgs, state);
     const latestCorrection = detectCorrection(userText, history, state);
     const shiftInfo = detectIntentShift(userText, route?.intent || null, state);
     const refInfo = shiftInfo.shifted
       ? { resolvedText: String(userText || '').trim(), referencedEntities: [] }
       : resolveContextualReferences(userText, history, state);
 
-    const recentMessages = msgs.slice(-keepRecent);
-    const olderMessages = msgs.length > keepRecent ? msgs.slice(0, -keepRecent) : [];
+    const recentMessages = nonEmptyMsgs.slice(-keepRecent);
+    const olderMessages = nonEmptyMsgs.length > keepRecent ? nonEmptyMsgs.slice(0, -keepRecent) : [];
     const retrievedMessages = shiftInfo.shifted
       ? []
       : retrieveRelevantHistory(refInfo.resolvedText || userText, olderMessages, { topK: 3, maxChars: maxRetrievedChars });

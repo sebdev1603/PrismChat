@@ -1781,5 +1781,135 @@ async function ask(text, history = [], opts = {}) {
   PBM.clearMemories();
   await PBM.flush();
 
+  // 70. Conversation Continuity: Incremental Summary & Edit/Regenerate Invalidation
+  const longChat = {
+    id: 'chat-cont-70',
+    messages: [],
+  };
+  for (let i = 1; i <= 10; i++) {
+    longChat.messages.push({ id: `u${i}`, role: 'user', text: `Turn ${i}: discuss project Phoenix milestone ${i}` });
+    longChat.messages.push({ id: `a${i}`, role: 'assistant', text: `Milestone ${i} covers backend module ${i}.` });
+  }
+  const sumFirst = PBC.updateIncrementalSummary(longChat, { keepRecent: 6 });
+  assert.equal(sumFirst.processedDelta, 14);
+  assert.match(sumFirst.summary, /Turn 1: discuss project Phoenix milestone 1/);
+
+  longChat.messages.push({ id: 'u11', role: 'user', text: 'Turn 11: check deployment' });
+  longChat.messages.push({ id: 'a11', role: 'assistant', text: 'Deployment looks green.' });
+  const sumSecond = PBC.updateIncrementalSummary(longChat, { keepRecent: 6 });
+  assert.equal(sumSecond.processedDelta, 2);
+
+  // Edit an earlier message and regenerate: stale summary must invalidate & rebuild
+  longChat.messages[0].text = 'Turn 1: discuss project Orion instead of Phoenix';
+  longChat.messages = longChat.messages.slice(0, 12);
+  const sumRebuilt = PBC.updateIncrementalSummary(longChat, { keepRecent: 6 });
+  assert.equal(sumRebuilt.rebuilt, true);
+  assert.match(sumRebuilt.summary, /Orion/);
+  assert.doesNotMatch(sumRebuilt.summary, /Phoenix milestone 1\b/);
+
+  // 71. Instruction Replacement, Topic Shift & Explicit Correction
+  const instChat71 = {
+    id: 'chat-inst-71',
+    messages: [
+      { id: 'iu1', role: 'user', text: 'Always use bullet points.' },
+      { id: 'ia1', role: 'assistant', text: '- Noted.' },
+      { id: 'iu2', role: 'user', text: 'Tell me about TypeScript.' },
+      { id: 'ia2', role: 'assistant', text: '- TypeScript adds static types.' },
+      { id: 'iu3', role: 'user', text: 'Switch to prose paragraphs instead' },
+      { id: 'ia3', role: 'assistant', text: 'Switched to prose paragraphs.' },
+      { id: 'iu4', role: 'user', text: 'Actually, I meant PostgreSQL, not MySQL' },
+      { id: 'ia4', role: 'assistant', text: '' },
+    ],
+  };
+  const ctxBundle71 = PBC.assembleConversationContext(instChat71, 'Actually, I meant PostgreSQL, not MySQL', {
+    route: { intent: 'factual' },
+    keepRecent: 4,
+  });
+  assert.equal(ctxBundle71.latestCorrection.isCorrection, true);
+  assert.equal(ctxBundle71.latestCorrection.correctedTo, 'PostgreSQL');
+  assert.equal(ctxBundle71.latestCorrection.correctedFrom, 'MySQL');
+  assert.equal(
+    ctxBundle71.activeInstructions.some((s) => /bullet/i.test(s)),
+    false
+  );
+  assert.equal(
+    ctxBundle71.activeInstructions.some((s) => /prose paragraphs/i.test(s)),
+    true
+  );
+
+  const topicShiftCtx = PBC.assembleConversationContext(
+    {
+      id: 'chat-shift-71',
+      messages: [
+        { id: 'tu1', role: 'user', text: 'Explain Mars atmospheric pressure.' },
+        { id: 'ta1', role: 'assistant', text: 'Mars has a thin CO2 atmosphere.' },
+        { id: 'tu2', role: 'user', text: 'Changing subject: what is it like to bake sourdough?' },
+        { id: 'ta2', role: 'assistant', text: '' },
+      ],
+    },
+    'Changing subject: what is it like to bake sourdough?',
+    { route: { intent: 'factual' } }
+  );
+  assert.equal(topicShiftCtx.intentShifted, true);
+  assert.doesNotMatch(topicShiftCtx.resolvedUserText, /Mars/);
+
+  // 72. Verify Exact Bounded Prompt & Active Replacement Instruction Sent to Local Model
+  let capturedModelMessages = null;
+  const contModelChat = {
+    id: 'chat-model-72',
+    messages: [
+      { id: 'cm1', role: 'user', text: 'Always use bullet points.' },
+      { id: 'cma1', role: 'assistant', text: '- Ok.' },
+      { id: 'cm2', role: 'user', text: 'Topic one: alpha bridge telemetry.' },
+      { id: 'cma2', role: 'assistant', text: '- Telemetry recorded.' },
+      { id: 'cm3', role: 'user', text: 'Topic two: beta turbine calibration.' },
+      { id: 'cma3', role: 'assistant', text: '- Calibration complete.' },
+      { id: 'cm4', role: 'user', text: 'Topic three: gamma thermal check.' },
+      { id: 'cma4', role: 'assistant', text: '- Thermal nominal.' },
+      { id: 'cm5', role: 'user', text: 'Switch to prose paragraphs instead' },
+      { id: 'cma5', role: 'assistant', text: 'Switching to prose.' },
+      { id: 'cm6', role: 'user', text: 'Summarize why orbital decay happens.' },
+      { id: 'cma6', role: 'assistant', text: '', thought: '' },
+    ],
+  };
+  await PB.runChatStream({
+    chat: contModelChat,
+    assistantMsg: contModelChat.messages[contModelChat.messages.length - 1],
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: { prismbotWebGpuModel: 'auto', prismbotThinkingMode: 'fast' },
+      dotMemory: [],
+      webLlmEngine: {
+        chat: {
+          completions: {
+            async create(req) {
+              capturedModelMessages = req.messages;
+              return (async function* () {
+                yield { choices: [{ delta: { content: 'Atmospheric drag slows orbiting spacecraft over time.' } }] };
+              })();
+            },
+          },
+        },
+      },
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.ok(Array.isArray(capturedModelMessages));
+  // System message + bounded recent turns (<= 6 recent messages)
+  assert.ok(capturedModelMessages.length <= 7);
+  const sysContent = capturedModelMessages[0].content;
+  assert.match(sysContent, /prose paragraphs/i);
+  assert.doesNotMatch(sysContent, /Always use bullet points/i);
+
+  // 73. index.html Loads prismbot-context.js Exactly Once
+  const fsMod = require('node:fs');
+  const htmlText = fsMod.readFileSync('index.html', 'utf8');
+  const ctxScriptMatches = htmlText.match(/prismbot-context\.js/g) || [];
+  assert.equal(ctxScriptMatches.length, 1);
+
   console.log('All PrismBot 2.0 tests passed!');
 })();
