@@ -19,7 +19,7 @@
       requiresF16: true,
       minMemoryGB: 8,
       minStorageMB: 2800,
-      downloadMB: 2400,
+      downloadMB: 2263,
       license: 'Apache-2.0',
       strengths: ['reasoning', 'general', 'coding'],
     },
@@ -84,7 +84,7 @@
       requiresF16: false,
       minMemoryGB: 2,
       minStorageMB: 700,
-      downloadMB: 450,
+      downloadMB: 278,
       license: 'Apache-2.0',
       strengths: ['general', 'fast'],
     },
@@ -97,7 +97,7 @@
       requiresF16: false,
       minMemoryGB: 2,
       minStorageMB: 900,
-      downloadMB: 800,
+      downloadMB: 786,
       dtype: 'q4',
       license: 'Apache-2.0',
       strengths: ['general', 'coding'],
@@ -130,6 +130,38 @@
   let activeWebLlmModelId = '';
   let activeTransformersPipe = null;
   let activeTransformersModelId = '';
+  let pendingWebLlmLoad = null;
+  let pendingTransformersLoad = null;
+
+  function raceAbort(promise, signal) {
+    if (!signal) return promise.then((value) => ({ aborted: false, value }));
+    if (signal.aborted) return Promise.resolve({ aborted: true, value: null });
+    return new Promise((resolve, reject) => {
+      const onAbort = () => resolve({ aborted: true, value: null });
+      if (typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      Promise.resolve(promise).then(
+        (value) => {
+          if (typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', onAbort);
+          }
+          resolve({ aborted: Boolean(signal.aborted), value });
+        },
+        (err) => {
+          if (typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', onAbort);
+          }
+          if (signal.aborted) resolve({ aborted: true, value: null });
+          else reject(err);
+        }
+      );
+    });
+  }
+
+  function getModelInfo(modelId) {
+    return MODEL_CATALOG.find((m) => m.id === modelId) || null;
+  }
 
   let currentStatus = {
     loading: false,
@@ -172,13 +204,19 @@
     const cpuCores = Number(nav?.hardwareConcurrency) > 0 ? Number(nav.hardwareConcurrency) : 4;
 
     let availableStorageMB = 4096;
+    let storageQuotaMB = 0;
+    let storageUsageMB = 0;
+    let storageEstimated = false;
     try {
       if (nav?.storage && typeof nav.storage.estimate === 'function') {
         const est = await nav.storage.estimate();
         const quota = Number(est?.quota || 0);
         const usage = Number(est?.usage || 0);
         if (quota > 0) {
+          storageQuotaMB = Math.floor(quota / (1024 * 1024));
+          storageUsageMB = Math.floor(usage / (1024 * 1024));
           availableStorageMB = Math.max(0, Math.floor((quota - usage) / (1024 * 1024)));
+          storageEstimated = true;
         }
       }
     } catch {}
@@ -186,6 +224,7 @@
     let hasWebGpu = false;
     let hasF16 = false;
     let maxBufferSizeMB = 0;
+    let adapterInfo = null;
 
     try {
       if (nav?.gpu && typeof nav.gpu.requestAdapter === 'function') {
@@ -195,6 +234,7 @@
           hasF16 = Boolean(adapter.features && typeof adapter.features.has === 'function' && adapter.features.has('shader-f16'));
           const maxBuf = Number(adapter.limits?.maxStorageBufferBindingSize || adapter.limits?.maxBufferSize || 0);
           maxBufferSizeMB = maxBuf > 0 ? Math.floor(maxBuf / (1024 * 1024)) : 256;
+          adapterInfo = adapter?.info?.description || adapter?.info?.architecture || null;
         }
       }
     } catch {
@@ -219,16 +259,22 @@
       }
     }
 
+    const supportedRuntimes = [...(hasWebGpu ? ['webgpu'] : []), ...(hasWasm ? ['wasm'] : [])];
     const recommendedBackend = hasWebGpu ? 'webgpu' : (hasWasm ? 'wasm' : 'none');
 
     return {
       hasWebGpu,
       hasF16,
       maxBufferSizeMB,
+      adapterInfo,
       deviceMemoryGB,
       cpuCores,
       availableStorageMB,
+      storageQuotaMB,
+      storageUsageMB,
+      storageEstimated,
       hasWasm,
+      supportedRuntimes,
       tier,
       recommendedBackend,
     };
@@ -371,6 +417,11 @@
         await activeWebLlmEngine.unload();
       }
     } catch {}
+    try {
+      if (activeTransformersPipe && typeof activeTransformersPipe.dispose === 'function') {
+        await activeTransformersPipe.dispose();
+      }
+    } catch {}
     activeWebLlmEngine = null;
     activeWebLlmModelId = '';
     activeTransformersPipe = null;
@@ -379,9 +430,34 @@
   }
 
   async function loadWebLlmEngine(modelId, { onProgress, loaders, signal } = {}) {
+    if (signal?.aborted) return null;
     if (activeWebLlmEngine && activeWebLlmModelId === modelId) {
       return activeWebLlmEngine;
     }
+
+    if (pendingWebLlmLoad && pendingWebLlmLoad.modelId === modelId) {
+      pendingWebLlmLoad.waiters += 1;
+      try {
+        const res = await raceAbort(pendingWebLlmLoad.promise, signal);
+        return res.aborted ? null : res.value;
+      } finally {
+        if (pendingWebLlmLoad) pendingWebLlmLoad.waiters -= 1;
+      }
+    }
+
+    if (pendingWebLlmLoad && pendingWebLlmLoad.modelId !== modelId) {
+      const waitOther = await raceAbort(pendingWebLlmLoad.promise.catch(() => null), signal);
+      if (waitOther.aborted || signal?.aborted) return null;
+    }
+
+    if (activeTransformersPipe) {
+      try {
+        if (typeof activeTransformersPipe.dispose === 'function') await activeTransformersPipe.dispose();
+      } catch {}
+      activeTransformersPipe = null;
+      activeTransformersModelId = '';
+    }
+
     if (activeWebLlmEngine && activeWebLlmModelId !== modelId) {
       try {
         if (typeof activeWebLlmEngine.unload === 'function') {
@@ -394,52 +470,129 @@
 
     emitStatus({ loading: true, loaded: false, progress: 0, text: `Loading ${modelId}...`, modelId, backend: 'webgpu' }, onProgress);
 
-    const webllm = loaders?.importWebLlm
-      ? await loaders.importWebLlm()
-      : await import('https://esm.run/@mlc-ai/web-llm');
+    const loadState = { modelId, waiters: 1, promise: null };
+    loadState.promise = (async () => {
+      const webllm = loaders?.importWebLlm
+        ? await loaders.importWebLlm()
+        : await import('https://esm.run/@mlc-ai/web-llm');
 
-    if (signal?.aborted) return null;
+      if (loadState.waiters <= 0) return null;
 
-    const engine = await webllm.CreateMLCEngine(modelId, {
-      initProgressCallback: (report) => {
-        const pct = Math.round((report?.progress || 0) * 100);
-        emitStatus(
-          {
-            loading: pct < 100,
-            loaded: pct >= 100,
-            progress: pct,
-            text: report?.text || `${pct}%`,
-            modelId,
-            backend: 'webgpu',
-          },
-          onProgress
-        );
-      },
+      const engine = await webllm.CreateMLCEngine(modelId, {
+        initProgressCallback: (report) => {
+          const pct = Math.round((report?.progress || 0) * 100);
+          emitStatus(
+            {
+              loading: pct < 100,
+              loaded: pct >= 100,
+              progress: pct,
+              text: report?.text || `${pct}%`,
+              modelId,
+              backend: 'webgpu',
+            },
+            onProgress
+          );
+        },
+      });
+
+      if (loadState.waiters <= 0) {
+        try {
+          if (engine && typeof engine.unload === 'function') await engine.unload();
+        } catch {}
+        return null;
+      }
+
+      activeWebLlmEngine = engine;
+      activeWebLlmModelId = modelId;
+      emitStatus({ loading: false, loaded: true, progress: 100, text: `Ready (${modelId})`, modelId, backend: 'webgpu' }, onProgress);
+      return engine;
+    })().finally(() => {
+      if (pendingWebLlmLoad === loadState) {
+        pendingWebLlmLoad = null;
+      }
     });
 
-    activeWebLlmEngine = engine;
-    activeWebLlmModelId = modelId;
-    emitStatus({ loading: false, loaded: true, progress: 100, text: `Ready (${modelId})`, modelId, backend: 'webgpu' }, onProgress);
-    return engine;
+    pendingWebLlmLoad = loadState;
+    try {
+      const res = await raceAbort(loadState.promise, signal);
+      return res.aborted ? null : res.value;
+    } finally {
+      loadState.waiters -= 1;
+    }
   }
 
   async function loadTransformersPipeline(modelId, { dtype = 'q4', device = 'wasm', loaders, signal, onProgress } = {}) {
+    if (signal?.aborted) return null;
     if (activeTransformersPipe && activeTransformersModelId === modelId) {
       return activeTransformersPipe;
     }
+
+    if (pendingTransformersLoad && pendingTransformersLoad.modelId === modelId) {
+      pendingTransformersLoad.waiters += 1;
+      try {
+        const res = await raceAbort(pendingTransformersLoad.promise, signal);
+        return res.aborted ? null : res.value;
+      } finally {
+        if (pendingTransformersLoad) pendingTransformersLoad.waiters -= 1;
+      }
+    }
+
+    if (pendingTransformersLoad && pendingTransformersLoad.modelId !== modelId) {
+      const waitOther = await raceAbort(pendingTransformersLoad.promise.catch(() => null), signal);
+      if (waitOther.aborted || signal?.aborted) return null;
+    }
+
+    if (activeWebLlmEngine) {
+      try {
+        if (typeof activeWebLlmEngine.unload === 'function') await activeWebLlmEngine.unload();
+      } catch {}
+      activeWebLlmEngine = null;
+      activeWebLlmModelId = '';
+    }
+
+    if (activeTransformersPipe && activeTransformersModelId !== modelId) {
+      try {
+        if (typeof activeTransformersPipe.dispose === 'function') await activeTransformersPipe.dispose();
+      } catch {}
+      activeTransformersPipe = null;
+      activeTransformersModelId = '';
+    }
+
     emitStatus({ loading: true, loaded: false, progress: 0, text: `Loading ${modelId} (ONNX)...`, modelId, backend: 'wasm' }, onProgress);
 
-    const transformers = loaders?.importTransformers
-      ? await loaders.importTransformers()
-      : await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
+    const loadState = { modelId, waiters: 1, promise: null };
+    loadState.promise = (async () => {
+      const transformers = loaders?.importTransformers
+        ? await loaders.importTransformers()
+        : await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
 
-    if (signal?.aborted) return null;
+      if (loadState.waiters <= 0) return null;
 
-    const pipe = await transformers.pipeline('text-generation', modelId, { dtype, device });
-    activeTransformersPipe = pipe;
-    activeTransformersModelId = modelId;
-    emitStatus({ loading: false, loaded: true, progress: 100, text: `Ready (${modelId})`, modelId, backend: 'wasm' }, onProgress);
-    return pipe;
+      const pipe = await transformers.pipeline('text-generation', modelId, { dtype, device });
+      if (loadState.waiters <= 0) {
+        try {
+          if (pipe && typeof pipe.dispose === 'function') await pipe.dispose();
+        } catch {}
+        return null;
+      }
+
+      activeTransformersPipe = pipe;
+      activeTransformersModelId = modelId;
+      emitStatus({ loading: false, loaded: true, progress: 100, text: `Ready (${modelId})`, modelId, backend: 'wasm' }, onProgress);
+      return pipe;
+    })().finally(() => {
+      if (pendingTransformersLoad === loadState) {
+        pendingTransformersLoad = null;
+      }
+    });
+
+    pendingTransformersLoad = loadState;
+    try {
+      const res = await raceAbort(loadState.promise, signal);
+      return res.aborted ? null : res.value;
+    } finally {
+      loadState.waiters -= 1;
+    }
   }
 
   async function runWebLlmCompletion(engine, { messages, temperature = 0.6, signal, onToken }) {
@@ -568,6 +721,9 @@
           };
         }
       } catch (err) {
+        if (signal?.aborted) {
+          return { ok: false, aborted: true, errors };
+        }
         errors.push({ modelId: candidate.id, backend: candidate.backend, error: err?.message || String(err) });
         if (candidate.backend === 'webgpu') {
           activeWebLlmEngine = null;
@@ -595,6 +751,7 @@
 
   return {
     MODEL_CATALOG,
+    getModelInfo,
     detectDeviceCapabilities,
     buildFallbackChain,
     selectBestModel,

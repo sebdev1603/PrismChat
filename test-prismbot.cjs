@@ -1168,5 +1168,154 @@ async function ask(text, history = [], opts = {}) {
   global.fetch = savedFetchRag;
   PBRAG.clearIndex();
 
+  // 52. Adaptive Inference Probes: supportedRuntimes & storageEstimated
+  assert.deepEqual(highDesktopCaps.supportedRuntimes, ['webgpu', 'wasm']);
+  assert.equal(highDesktopCaps.storageEstimated, true);
+  assert.deepEqual(wasmOnlyCaps.supportedRuntimes, ['wasm']);
+
+  // 53. Default Opt-In Gating: Disabled local model does not trigger loader downloads
+  let optInLoaderCalls = 0;
+  const optInMsg = { id: 'a-optin', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-optin', role: 'user', text: 'Explain how a hash map works in plain words.', attachments: [] },
+        optInMsg,
+      ],
+    },
+    assistantMsg: optInMsg,
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: { prismbotWebGpu: false },
+      capabilities: mobileWebGpuCaps,
+      inferenceLoaders: {
+        importWebLlm: async () => {
+          optInLoaderCalls++;
+          throw new Error('Should not load when opted out');
+        },
+        importTransformers: async () => {
+          optInLoaderCalls++;
+          throw new Error('Should not load when opted out');
+        },
+      },
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(optInLoaderCalls, 0);
+  assert.match(optInMsg.text, /No browser language model is active/i);
+
+  // 54. Failed GPU Load Recovers via Compatible WASM Runtime in runChatStream
+  await PBI.unload();
+  let wasmLoadCount = 0;
+  const recoveryMsg = { id: 'a-rec-wasm', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-rec-wasm', role: 'user', text: 'Explain what an index in a database does.', attachments: [] },
+        recoveryMsg,
+      ],
+    },
+    assistantMsg: recoveryMsg,
+    signal: { aborted: false },
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: { prismbotWebGpu: true, prismbotWebGpuModel: 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC' },
+      capabilities: mobileWebGpuCaps,
+      inferenceLoaders: {
+        importWebLlm: async () => ({
+          CreateMLCEngine: async () => {
+            throw new Error('WebGPU device lost');
+          },
+        }),
+        importTransformers: async () => ({
+          pipeline: async (_task, modelId, opts) => {
+            wasmLoadCount++;
+            assert.equal(opts.device, 'wasm');
+            return async () => [{ generated_text: [{ role: 'assistant', content: 'An index speeds up lookups.' }] }];
+          },
+        }),
+      },
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(wasmLoadCount, 1);
+  assert.equal(recoveryMsg.prismbotBrain, 'wasm');
+  assert.equal(recoveryMsg.text, 'An index speeds up lookups.');
+  await PBI.unload();
+
+  // 55. Cancellation During GPU Failure Stops Fallback Immediately
+  let cancelWasmCalls = 0;
+  let cancelGpuCalls = 0;
+  const cancelController = new AbortController();
+  const cancelMsg = { id: 'a-cancel-fb', role: 'assistant', text: '', thought: '' };
+  await PB.runChatStream({
+    chat: {
+      messages: [
+        { id: 'u-cancel-fb', role: 'user', text: 'Summarize how TCP handshakes work.', attachments: [] },
+        cancelMsg,
+      ],
+    },
+    assistantMsg: cancelMsg,
+    signal: cancelController.signal,
+    runtime: {
+      useSearchGrounding: false,
+      showThinking: false,
+      settings: { prismbotWebGpu: true, prismbotWebGpuModel: 'auto' },
+      capabilities: mobileWebGpuCaps,
+      inferenceLoaders: {
+        importWebLlm: async () => ({
+          CreateMLCEngine: async () => {
+            cancelGpuCalls++;
+            cancelController.abort();
+            throw new Error('Aborted during GPU init');
+          },
+        }),
+        importTransformers: async () => {
+          cancelWasmCalls++;
+          return { pipeline: async () => async () => [] };
+        },
+      },
+      appendThoughtChunk() {},
+      updateStreamingMessageDOM() {},
+      markThinkingDone() {},
+    },
+  });
+  assert.equal(cancelGpuCalls, 1);
+  assert.equal(cancelWasmCalls, 0);
+  assert.equal(cancelMsg.text, '');
+  await PBI.unload();
+
+  // 56. Single-Flight Loader Deduplicates Concurrent Sends for the Same Model
+  let concurrentCreateCalls = 0;
+  let resolveEngine;
+  const sharedEnginePromise = new Promise((r) => {
+    resolveEngine = r;
+  });
+  const sharedLoader = {
+    importWebLlm: async () => ({
+      CreateMLCEngine: async () => {
+        concurrentCreateCalls++;
+        return sharedEnginePromise;
+      },
+    }),
+  };
+  const p1 = PBI.loadWebLlmEngine('Qwen2.5-1.5B-Instruct-q4f16_1-MLC', { loaders: sharedLoader });
+  const p2 = PBI.loadWebLlmEngine('Qwen2.5-1.5B-Instruct-q4f16_1-MLC', { loaders: sharedLoader });
+  resolveEngine({
+    chat: { completions: { create: async () => (async function* () {})() } },
+    unload: async () => {},
+  });
+  const [eng1, eng2] = await Promise.all([p1, p2]);
+  assert.equal(concurrentCreateCalls, 1);
+  assert.strictEqual(eng1, eng2);
+  await PBI.unload();
+
   console.log('All PrismBot 2.0 tests passed!');
 })();

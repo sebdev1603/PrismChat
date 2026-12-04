@@ -465,6 +465,7 @@
     prismbotWebGpuProgressFill: $('prismbot-webgpu-progress-fill'),
     prismbotWebGpuStatusText: $('prismbot-webgpu-status-text'),
     prismbotWebGpuUnloadBtn: $('prismbot-webgpu-unload-btn'),
+    prismbotCapabilitySummary: $('prismbot-capability-summary'),
     temperatureRange: $('temperature-range'),
     temperatureValue: $('temperature-value'),
     temperatureBadge: $('temperature-badge'),
@@ -833,7 +834,12 @@
       els.prismbotWebGpuUnloadBtn.addEventListener('click', async () => {
         await window.PrismBot?.unloadDesktopWebGpu?.();
         updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
-        showToast('Desktop WebGPU model unloaded');
+        showToast('Local browser model unloaded');
+      });
+    }
+    if (els.prismbotWebGpuModel) {
+      els.prismbotWebGpuModel.addEventListener('change', () => {
+        refreshPrismbotCapabilitySummary();
       });
     }
     window.addEventListener('prismbot:webgpu-progress', (ev) => {
@@ -3706,6 +3712,31 @@
     });
   }
 
+  async function refreshPrismbotCapabilitySummary() {
+    if (!els.prismbotCapabilitySummary || !window.PrismBotInference?.detectDeviceCapabilities) return;
+    els.prismbotCapabilitySummary.textContent = 'Probing local runtime capabilities...';
+    try {
+      const caps = await window.PrismBotInference.detectDeviceCapabilities();
+      const selectedId = els.prismbotWebGpuModel?.value || state.settings.prismbotWebGpuModel || 'auto';
+      const chosen = window.PrismBotInference.selectBestModel(caps, {
+        preferredModel: selectedId,
+        taskType: 'general',
+        allowWasm: true,
+      });
+      const runtimes = [];
+      if (caps.hasWebGpu) runtimes.push(`WebGPU${caps.hasF16 ? ' (f16)' : ''}`);
+      if (caps.hasWasm) runtimes.push('WASM');
+      const runtimeLabel = runtimes.length ? runtimes.join(' + ') : 'None';
+      const storageLabel = caps.storageEstimated ? `${caps.availableStorageMB} MB free` : 'storage unestimated';
+      const sizeLabel = chosen?.downloadMB
+        ? `Est. download: ~${chosen.downloadMB >= 1000 ? `${(chosen.downloadMB / 1000).toFixed(2)} GB` : `${chosen.downloadMB} MB`} (${chosen.id})`
+        : 'No compatible runtime';
+      els.prismbotCapabilitySummary.textContent = `Runtimes: ${runtimeLabel} · ${storageLabel} · ${sizeLabel}`;
+    } catch {
+      els.prismbotCapabilitySummary.textContent = '';
+    }
+  }
+
   function updatePrismbotWebGpuStatusUI(status) {
     if (!els.prismbotWebGpuProgressWrap) return;
     const st = status || {};
@@ -3736,18 +3767,22 @@
       els.prismbotServerStatus.textContent = 'PrismBot runs on this device.';
     }
     renderPrismbotMemoryList();
-    const webGpuEligible = Boolean(window.PrismBot?.isDesktopWebGpuEligible?.());
+    const localEligible = Boolean(
+      window.PrismBot?.isLocalInferenceEligible?.() ??
+      (window.PrismBot?.isDesktopWebGpuEligible?.() || typeof WebAssembly === 'object')
+    );
     if (els.prismbotWebGpuGroup) {
-      els.prismbotWebGpuGroup.classList.toggle('hidden', !webGpuEligible);
+      els.prismbotWebGpuGroup.classList.toggle('hidden', !localEligible);
     }
     if (els.prismbotWebGpuCheckbox) {
-      els.prismbotWebGpuCheckbox.checked = webGpuEligible && state.settings.prismbotWebGpu === true;
+      els.prismbotWebGpuCheckbox.checked = localEligible && state.settings.prismbotWebGpu === true;
     }
     if (els.prismbotWebGpuModel) {
       els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'auto';
     }
-    if (webGpuEligible) {
+    if (localEligible) {
       updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
+      refreshPrismbotCapabilitySummary();
     }
     const tempVal = state.settings.temperature ?? 0.7;
     els.temperatureRange.value = String(tempVal);
@@ -3778,9 +3813,12 @@
     if (els.prismbotThinkingMode) {
       state.settings.prismbotThinkingMode = els.prismbotThinkingMode.value || 'balanced';
     }
-    const webGpuEligible = Boolean(window.PrismBot?.isDesktopWebGpuEligible?.());
+    const localEligible = Boolean(
+      window.PrismBot?.isLocalInferenceEligible?.() ??
+      (window.PrismBot?.isDesktopWebGpuEligible?.() || typeof WebAssembly === 'object')
+    );
     if (els.prismbotWebGpuCheckbox) {
-      state.settings.prismbotWebGpu = webGpuEligible && els.prismbotWebGpuCheckbox.checked;
+      state.settings.prismbotWebGpu = localEligible && els.prismbotWebGpuCheckbox.checked;
     }
     if (els.prismbotWebGpuModel) {
       state.settings.prismbotWebGpuModel =

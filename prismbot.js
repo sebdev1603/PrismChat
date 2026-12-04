@@ -3311,8 +3311,11 @@
         ragResult
       );
 
-      if (runtime.webLlmEngine || (runtime.settings && runtime.settings.prismbotWebGpu === true && isDesktopWebGpuEligible())) {
-        const webGpuOk = await streamDesktopWebGpu({
+      if (
+        runtime.webLlmEngine ||
+        (runtime.settings && (runtime.settings.prismbotWebGpu === true || runtime.settings.prismbotBrowserWasm === true))
+      ) {
+        const localRes = await streamDesktopWebGpu({
           chat,
           assistantMsg,
           signal,
@@ -3328,22 +3331,11 @@
           attachmentReports,
           contextBundle,
         });
-        if (webGpuOk) {
+        if (localRes?.aborted || signal?.aborted) {
           runtime.markThinkingDone(assistantMsg);
           return;
         }
-      }
-
-      if (runtime.settings && runtime.settings.prismbotBrowserWasm === true) {
-        const wasmOk = await streamBrowserTransformers({
-          chat,
-          assistantMsg,
-          signal,
-          runtime,
-          systemPrompt: groundedSystemPrompt,
-          logThought,
-        });
-        if (wasmOk) {
+        if (localRes?.ok) {
           runtime.markThinkingDone(assistantMsg);
           return;
         }
@@ -3380,49 +3372,47 @@
   }
 
   // -------------------- Browser inference --------------------
-  let webLlmEngine = null;
-  let webLlmModelId = '';
-  let webLlmStatus = {
-    loading: false,
-    loaded: false,
-    progress: 0,
-    text: '',
-    modelId: '',
-  };
-
-  function emitWebGpuStatus(patch) {
-    webLlmStatus = { ...webLlmStatus, ...patch };
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new CustomEvent('prismbot:webgpu-progress', { detail: { ...webLlmStatus } }));
+  function getInferenceApi() {
+    if (typeof window !== 'undefined' && window.PrismBotInference) {
+      return window.PrismBotInference;
     }
+    if (typeof require === 'function') {
+      try {
+        return require('./prismbot-inference.js');
+      } catch {}
+    }
+    return null;
   }
 
   function getDesktopWebGpuStatus() {
-    if (!webLlmStatus.modelId && typeof window !== 'undefined' && window.PrismBotInference) {
-      return window.PrismBotInference.getStatus();
+    const inferenceApi = getInferenceApi();
+    if (inferenceApi && typeof inferenceApi.getStatus === 'function') {
+      return inferenceApi.getStatus();
     }
-    return { ...webLlmStatus };
+    return {
+      loading: false,
+      loaded: false,
+      progress: 0,
+      text: '',
+      modelId: '',
+      backend: '',
+    };
   }
 
   async function unloadDesktopWebGpu() {
-    try {
-      if (webLlmEngine && typeof webLlmEngine.unload === 'function') {
-        await webLlmEngine.unload();
-      }
-    } catch {}
-    try {
-      if (typeof window !== 'undefined' && window.PrismBotInference) {
-        await window.PrismBotInference.unload();
-      }
-    } catch {}
-    webLlmEngine = null;
-    webLlmModelId = '';
-    emitWebGpuStatus({ loading: false, loaded: false, progress: 0, text: 'Unloaded', modelId: '' });
+    const inferenceApi = getInferenceApi();
+    if (inferenceApi && typeof inferenceApi.unload === 'function') {
+      await inferenceApi.unload();
+    }
   }
 
   function isDesktopWebGpuEligible() {
     if (typeof navigator === 'undefined') return false;
     return Boolean(navigator.gpu);
+  }
+
+  function isLocalInferenceEligible() {
+    return isDesktopWebGpuEligible() || typeof WebAssembly === 'object';
   }
 
   function detectTaskTier(userText, attachmentReports) {
@@ -3809,232 +3799,232 @@
     contextBundle = null,
   }) {
     const injectedEngine = runtime.webLlmEngine || null;
-    if (!injectedEngine && !isDesktopWebGpuEligible()) return false;
-    const preferredModel = runtime.settings?.prismbotWebGpuModel || 'auto';
+    const inferenceApi = getInferenceApi();
+    if (!injectedEngine && !inferenceApi && !isLocalInferenceEligible()) {
+      return { ok: false, aborted: false };
+    }
+
     const lastUserText = String((chat.messages || []).filter((m) => m && m.role === 'user').slice(-1)[0]?.text || '');
     const taskType = route?.modelTaskType || (/\b(code|debug|refactor|typescript|python|javascript|sql|implement|function)\b/i.test(lastUserText)
       ? 'coding'
       : (taskTier === 'strong' || /\b(prove|derive|reason|solve|math|logic|why|compare)\b/i.test(lastUserText) ? 'reasoning' : 'general'));
 
-    const inferenceApi = typeof window !== 'undefined' ? window.PrismBotInference : null;
-    let candidateModels = [];
-    if (!injectedEngine && inferenceApi) {
-      const caps = await inferenceApi.detectDeviceCapabilities();
-      const chain = inferenceApi.buildFallbackChain(caps, {
+    const onlyWasmRequested = !injectedEngine && runtime.settings?.prismbotWebGpu !== true && runtime.settings?.prismbotBrowserWasm === true;
+    const preferredModel = onlyWasmRequested
+      ? (runtime.settings?.prismbotWasmModel || 'onnx-community/SmolLM2-360M-Instruct')
+      : (runtime.settings?.prismbotWebGpuModel || 'auto');
+
+    let candidates = [];
+    if (injectedEngine) {
+      candidates = [{ id: preferredModel !== 'auto' ? preferredModel : 'injected-webgpu', backend: 'webgpu' }];
+    } else if (inferenceApi) {
+      const caps = runtime.capabilities || (await inferenceApi.detectDeviceCapabilities());
+      if (signal?.aborted) return { ok: false, aborted: true };
+      const allowWasm = runtime.settings?.prismbotAllowWasm !== false;
+      candidates = inferenceApi.buildFallbackChain(caps, {
         preferredModel,
         taskType,
-        allowWasm: false,
+        allowWasm: onlyWasmRequested ? true : allowWasm,
       });
-      candidateModels = chain.map((m) => m.id);
+      if (onlyWasmRequested) {
+        candidates = candidates.filter((m) => m.backend === 'wasm');
+      }
     }
-    if (candidateModels.length === 0) {
-      candidateModels = [
-        preferredModel && preferredModel !== 'auto'
-          ? preferredModel
-          : 'DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC',
-      ];
-    }
-    const maxAttempts = preferredModel === 'auto' ? Math.min(2, candidateModels.length) : 1;
 
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const targetModel = candidateModels[attempt];
+    if (!injectedEngine && candidates.length === 0) {
+      return { ok: false, aborted: false };
+    }
+
+    const turnMessagesBase = [{ role: 'system', content: systemPrompt }];
+    const recentSource = Array.isArray(contextBundle?.recentMessages)
+      ? contextBundle.recentMessages
+      : (chat.messages || []).slice(-12);
+    for (const m of recentSource) {
+      if (!m || m.id === assistantMsg.id) continue;
+      const text = (m.text || '').trim();
+      if (!text) continue;
+      turnMessagesBase.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: text });
+    }
+
+    const reasoningApi = typeof window !== 'undefined' ? window.PrismBotReasoning : null;
+    const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
+    const maxTurns = Math.max(injectedEngine ? 2 : 1, reasoningPlan?.budget?.maxTurns || 3);
+    const maxTokens = reasoningPlan?.budget?.maxTokens || 1024;
+    const temperature = runtime.settings?.temperature ?? route?.suggestedTemperature ?? 0.6;
+    const webGpuCandidates = candidates.filter((c) => c.backend === 'webgpu');
+    const wasmCandidates = candidates.filter((c) => c.backend === 'wasm');
+    const attemptList = injectedEngine
+      ? candidates
+      : [
+          ...webGpuCandidates.slice(0, preferredModel === 'auto' ? 2 : 1),
+          ...wasmCandidates.slice(0, 1),
+        ];
+
+    for (let attempt = 0; attempt < attemptList.length; attempt++) {
+      if (signal?.aborted) return { ok: false, aborted: true };
+      const candidate = attemptList[attempt];
+      const targetModel = candidate.id;
+
       try {
-        let activeEngine = injectedEngine;
-        if (!activeEngine) {
-          logThought(`4. Starting adaptive WebGPU model (${targetModel})...`);
-          emitWebGpuStatus({ loading: true, loaded: false, progress: 0, text: `Loading ${targetModel}...`, modelId: targetModel });
-          const webllm = await import('https://esm.run/@mlc-ai/web-llm');
-          if (signal.aborted) return true;
-
-          if (!webLlmEngine || webLlmModelId !== targetModel) {
-            if (webLlmEngine && typeof webLlmEngine.unload === 'function') {
-              try {
-                await webLlmEngine.unload();
-              } catch {}
-            }
+        if (candidate.backend === 'webgpu') {
+          let activeEngine = injectedEngine;
+          if (!activeEngine) {
+            logThought(`4. Starting adaptive WebGPU model (${targetModel})...`);
             let lastPct = -1;
-            webLlmEngine = await webllm.CreateMLCEngine(targetModel, {
-              initProgressCallback: (report) => {
-                const pct = Math.round((report.progress || 0) * 100);
-                emitWebGpuStatus({
-                  loading: pct < 100,
-                  loaded: pct >= 100,
-                  progress: pct,
-                  text: report.text || `${pct}%`,
-                  modelId: targetModel,
-                });
+            activeEngine = await inferenceApi.loadWebLlmEngine(targetModel, {
+              loaders: runtime.inferenceLoaders,
+              signal,
+              onProgress: (st) => {
+                const pct = Math.round(Number(st?.progress) || 0);
                 if (pct !== lastPct && (pct % 10 === 0 || pct === 100)) {
                   lastPct = pct;
-                  logThought(`   WebGPU model: ${report.text || `${pct}%`}`);
+                  logThought(`   WebGPU model: ${st?.text || `${pct}%`}`);
                 }
               },
             });
-            webLlmModelId = targetModel;
-          }
-          activeEngine = webLlmEngine;
-          emitWebGpuStatus({ loading: false, loaded: true, progress: 100, text: `Ready (${targetModel})`, modelId: targetModel });
-        } else {
-          logThought(`4. Running WebGPU model (${targetModel})...`);
-        }
-
-        if (signal.aborted) return true;
-        const turnMessages = [{ role: 'system', content: systemPrompt }];
-        const recentSource = Array.isArray(contextBundle?.recentMessages)
-          ? contextBundle.recentMessages
-          : (chat.messages || []).slice(-12);
-        for (const m of recentSource) {
-          if (!m || m.id === assistantMsg.id) continue;
-          const text = (m.text || '').trim();
-          if (!text) continue;
-          turnMessages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: text });
-        }
-
-        assistantMsg.prismbotBrain = 'webgpu';
-        assistantMsg.prismbotModel = targetModel;
-
-        const reasoningApi = typeof window !== 'undefined' ? window.PrismBotReasoning : null;
-        const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
-        const maxTurns = Math.max(injectedEngine ? 2 : 1, reasoningPlan?.budget?.maxTurns || 3);
-        const maxTokens = reasoningPlan?.budget?.maxTokens || 1024;
-        const workflowState = { totalCalls: 0, resultsById: {}, lastResult: null };
-        let verificationUsed = false;
-
-        for (let turn = 0; turn < maxTurns; turn++) {
-          let turnText = '';
-          const chunks = await activeEngine.chat.completions.create({
-            messages: turnMessages,
-            temperature: runtime.settings?.temperature ?? route?.suggestedTemperature ?? 0.6,
-            max_tokens: maxTokens,
-            stream: true,
-          });
-
-          let thoughtStarted = false;
-          const parser = createThinkTagParser(
-            (thoughtChunk) => {
-              if (runtime.showThinking) {
-                if (!thoughtStarted) {
-                  thoughtStarted = true;
-                  runtime.appendThoughtChunk(assistantMsg, '\n');
-                }
-                runtime.appendThoughtChunk(assistantMsg, thoughtChunk);
-                runtime.updateStreamingMessageDOM(assistantMsg);
-              }
-            },
-            (textChunk) => {
-              turnText += textChunk;
-              if (!turnText.trimStart().startsWith('<tool')) {
-                if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
-                assistantMsg.text = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
-                runtime.updateStreamingMessageDOM(assistantMsg);
-              }
-            }
-          );
-
-          for await (const chunk of chunks) {
-            if (signal.aborted) break;
-            const delta = chunk.choices?.[0]?.delta?.content || '';
-            if (delta) parser.push(delta);
-          }
-          parser.end();
-          runtime.markThinkingDone(assistantMsg);
-          if (signal.aborted) return true;
-
-          const obs = turn < maxTurns - 1 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought, workflowState, chat) : null;
-          if (obs) {
-            assistantMsg.text = '';
-            runtime.updateStreamingMessageDOM(assistantMsg);
-            turnMessages.push({ role: 'assistant', content: turnText });
-            turnMessages.push({ role: 'user', content: `Tool observation:\n${obs}\n\nNow write your final answer.` });
-            continue;
+            if (signal?.aborted) return { ok: false, aborted: true };
+            if (!activeEngine) throw new Error('WebGPU engine returned null');
+          } else {
+            logThought(`4. Running WebGPU model (${targetModel})...`);
           }
 
-          if (toolsApi?.detectFabricatedToolOutput(turnText)) {
-            logThought('   Blocked fabricated <tool_result> output in model response.');
-          }
+          assistantMsg.prismbotBrain = 'webgpu';
+          assistantMsg.prismbotModel = targetModel;
 
-          const sanitized = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
+          const turnMessages = turnMessagesBase.slice();
+          const workflowState = { totalCalls: 0, resultsById: {}, lastResult: null };
+          let verificationUsed = false;
 
-          if (
-            reasoningApi &&
-            reasoningPlan?.budget?.verify &&
-            !verificationUsed &&
-            reasoningPlan.budget.maxVerificationPasses > 0 &&
-            turn < maxTurns - 1
-          ) {
-            const verification = reasoningApi.verifyAnswer({
-              userText: lastUserText,
-              answer: sanitized,
-              route,
-              localTools,
-              webData,
-              attachmentReports,
-              budget: reasoningPlan.budget,
-              decomposition: reasoningPlan.decomposition,
+          for (let turn = 0; turn < maxTurns; turn++) {
+            let turnText = '';
+            const chunks = await activeEngine.chat.completions.create({
+              messages: turnMessages,
+              temperature,
+              max_tokens: maxTokens,
+              stream: true,
             });
-            if (verification.needsRevision) {
-              verificationUsed = true;
-              logThought(`   Verifier flagged ${verification.issues.map((i) => i.code).join(', ')} — running 1 targeted revision...`);
+
+            let thoughtStarted = false;
+            const parser = createThinkTagParser(
+              (thoughtChunk) => {
+                if (runtime.showThinking) {
+                  if (!thoughtStarted) {
+                    thoughtStarted = true;
+                    runtime.appendThoughtChunk(assistantMsg, '\n');
+                  }
+                  runtime.appendThoughtChunk(assistantMsg, thoughtChunk);
+                  runtime.updateStreamingMessageDOM(assistantMsg);
+                }
+              },
+              (textChunk) => {
+                turnText += textChunk;
+                if (!turnText.trimStart().startsWith('<tool')) {
+                  if (!assistantMsg.text) runtime.markThinkingDone(assistantMsg);
+                  assistantMsg.text = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
+                  runtime.updateStreamingMessageDOM(assistantMsg);
+                }
+              }
+            );
+
+            for await (const chunk of chunks) {
+              if (signal?.aborted) break;
+              const delta = chunk.choices?.[0]?.delta?.content || '';
+              if (delta) parser.push(delta);
+            }
+            parser.end();
+            runtime.markThinkingDone(assistantMsg);
+            if (signal?.aborted) return { ok: false, aborted: true };
+
+            const obs = turn < maxTurns - 1 ? await executeModelToolCall(turnText, internetEnabled, assistantMsg, signal, logThought, workflowState, chat) : null;
+            if (signal?.aborted) return { ok: false, aborted: true };
+            if (obs) {
               assistantMsg.text = '';
               runtime.updateStreamingMessageDOM(assistantMsg);
-              turnMessages.push({ role: 'assistant', content: sanitized || turnText });
-              turnMessages.push({ role: 'user', content: verification.revisionPrompt });
+              turnMessages.push({ role: 'assistant', content: turnText });
+              turnMessages.push({ role: 'user', content: `Tool observation:\n${obs}\n\nNow write your final answer.` });
               continue;
             }
+
+            if (toolsApi?.detectFabricatedToolOutput(turnText)) {
+              logThought('   Blocked fabricated <tool_result> output in model response.');
+            }
+
+            const sanitized = reasoningApi ? reasoningApi.sanitizePublicAnswer(turnText) : turnText;
+
+            if (
+              reasoningApi &&
+              reasoningPlan?.budget?.verify &&
+              !verificationUsed &&
+              reasoningPlan.budget.maxVerificationPasses > 0 &&
+              turn < maxTurns - 1
+            ) {
+              const verification = reasoningApi.verifyAnswer({
+                userText: lastUserText,
+                answer: sanitized,
+                route,
+                localTools,
+                webData,
+                attachmentReports,
+                budget: reasoningPlan.budget,
+                decomposition: reasoningPlan.decomposition,
+              });
+              if (verification.needsRevision) {
+                verificationUsed = true;
+                logThought(`   Verifier flagged ${verification.issues.map((i) => i.code).join(', ')} — running 1 targeted revision...`);
+                assistantMsg.text = '';
+                runtime.updateStreamingMessageDOM(assistantMsg);
+                turnMessages.push({ role: 'assistant', content: sanitized || turnText });
+                turnMessages.push({ role: 'user', content: verification.revisionPrompt });
+                continue;
+              }
+            }
+
+            assistantMsg.text = sanitized;
+            runtime.updateStreamingMessageDOM(assistantMsg);
+            break;
           }
 
-          assistantMsg.text = sanitized;
-          runtime.updateStreamingMessageDOM(assistantMsg);
-          break;
+          if (signal?.aborted) return { ok: false, aborted: true };
+          return { ok: Boolean(assistantMsg.text.trim()), aborted: false };
         }
-        return Boolean(assistantMsg.text.trim()) || signal.aborted;
+
+        if (candidate.backend === 'wasm') {
+          logThought(`4. Starting browser ONNX/WASM model (${targetModel})...`);
+          const pipe = await inferenceApi.loadTransformersPipeline(targetModel, {
+            dtype: candidate.dtype || 'q4',
+            device: 'wasm',
+            loaders: runtime.inferenceLoaders,
+            signal,
+          });
+          if (signal?.aborted) return { ok: false, aborted: true };
+          if (!pipe) throw new Error('ONNX pipeline returned null');
+
+          assistantMsg.prismbotBrain = 'wasm';
+          assistantMsg.prismbotModel = targetModel;
+          runtime.markThinkingDone(assistantMsg);
+
+          const out = await pipe(turnMessagesBase, {
+            max_new_tokens: Math.min(maxTokens, 384),
+            temperature,
+          });
+          if (signal?.aborted) return { ok: false, aborted: true };
+          const generated = out?.[0]?.generated_text;
+          const rawReply = Array.isArray(generated) ? generated[generated.length - 1]?.content || '' : String(generated || '');
+          const cleanReply = (reasoningApi ? reasoningApi.sanitizePublicAnswer(rawReply) : rawReply).trim();
+          if (!cleanReply) throw new Error('Empty ONNX model output');
+
+          assistantMsg.text = cleanReply;
+          runtime.updateStreamingMessageDOM(assistantMsg);
+          return { ok: true, aborted: false };
+        }
       } catch (err) {
-        webLlmEngine = null;
-        webLlmModelId = '';
-        emitWebGpuStatus({ loading: false, loaded: false, progress: 0, text: err?.message || 'WebGPU error', modelId: '' });
-        logThought(`   WebGPU model ${targetModel} unavailable (${err?.message || err}), falling back...`);
+        if (signal?.aborted) {
+          return { ok: false, aborted: true };
+        }
+        logThought(`   Local model ${targetModel} (${candidate.backend}) unavailable (${err?.message || err}), trying fallback...`);
       }
     }
-    return false;
-  }
-
-  let transformersPipe = null;
-  let transformersModelId = '';
-
-  async function streamBrowserTransformers({ chat, assistantMsg, signal, runtime, systemPrompt, logThought }) {
-    const targetModel = runtime.settings?.prismbotWasmModel || 'onnx-community/SmolLM2-360M-Instruct';
-    try {
-      logThought(`4. Starting universal browser ONNX model (${targetModel})...`);
-      const { pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
-      if (signal.aborted) return true;
-      if (!transformersPipe || transformersModelId !== targetModel) {
-        const device = typeof navigator !== 'undefined' && navigator.gpu ? 'webgpu' : 'wasm';
-        transformersPipe = await pipeline('text-generation', targetModel, { dtype: 'q4', device });
-        transformersModelId = targetModel;
-      }
-      if (signal.aborted) return true;
-
-      const messages = [{ role: 'system', content: systemPrompt }];
-      for (const m of (chat.messages || []).slice(-8)) {
-        if (!m || m.id === assistantMsg.id) continue;
-        const text = (m.text || '').trim();
-        if (text) messages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: text });
-      }
-
-      assistantMsg.prismbotBrain = 'wasm';
-      assistantMsg.prismbotModel = targetModel;
-      runtime.markThinkingDone(assistantMsg);
-
-      const out = await transformersPipe(messages, { max_new_tokens: 384, temperature: runtime.settings?.temperature ?? 0.6 });
-      const generated = out?.[0]?.generated_text;
-      const reply = Array.isArray(generated) ? generated[generated.length - 1]?.content || '' : String(generated || '');
-      if (!reply.trim()) return false;
-      assistantMsg.text = reply.trim();
-      runtime.updateStreamingMessageDOM(assistantMsg);
-      return true;
-    } catch (err) {
-      logThought(`   Browser ONNX unavailable (${err?.message || err}), falling back...`);
-      return false;
-    }
+    return { ok: false, aborted: Boolean(signal?.aborted) };
   }
 
   window.PrismBot = {
@@ -4044,6 +4034,7 @@
     buildContextualSearchQuery,
     evaluateMathExpression,
     isDesktopWebGpuEligible,
+    isLocalInferenceEligible,
     getLearnedFacts: loadLearnedFacts,
     addLearnedFact: saveLearnedFact,
     deleteLearnedFact,

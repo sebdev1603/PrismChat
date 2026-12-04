@@ -600,25 +600,28 @@
         <div class="form-group hidden" id="prismbot-webgpu-group">
           <label class="checkbox-label">
             <input type="checkbox" id="prismbot-webgpu-checkbox" />
-            <span>Enable In-Browser AI Model (Adaptive WebGPU)</span>
+            <span>Enable On-Device Local AI Model (Opt-in download: WebGPU / WASM)</span>
           </label>
           <select id="prismbot-webgpu-model" style="margin-top:8px;">
             <option value="auto" selected>Auto (Best for this device)</option>
-            <option value="Qwen3-4B-q4f16_1-MLC">Qwen 3 4B (High-end, ~2.4GB)</option>
-            <option value="Llama-3.2-3B-Instruct-q4f16_1-MLC">Llama 3.2 3B Instruct (Stronger, ~1.85GB)</option>
-            <option value="Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 Coder 1.5B (Coding, ~1.0GB)</option>
-            <option value="DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC">DeepSeek-R1 Distill Qwen 1.5B (Thinking/CoT, ~1.05GB)</option>
-            <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B Instruct (Balanced, ~1.0GB)</option>
-            <option value="Qwen2.5-0.5B-Instruct-q4f32_1-MLC">Qwen 2.5 0.5B Instruct (Lightweight, ~450MB)</option>
+            <option value="Qwen3-4B-q4f16_1-MLC">Qwen 3 4B (WebGPU High-end, ~2.26 GB)</option>
+            <option value="Llama-3.2-3B-Instruct-q4f16_1-MLC">Llama 3.2 3B Instruct (WebGPU, ~1.85 GB)</option>
+            <option value="Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 Coder 1.5B (WebGPU Coding, ~1.0 GB)</option>
+            <option value="DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC">DeepSeek-R1 Distill Qwen 1.5B (WebGPU CoT, ~1.05 GB)</option>
+            <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B Instruct (WebGPU Balanced, ~1.0 GB)</option>
+            <option value="Qwen2.5-0.5B-Instruct-q4f32_1-MLC">Qwen 2.5 0.5B Instruct (WebGPU Lite, ~278 MB)</option>
+            <option value="onnx-community/Qwen2.5-0.5B-Instruct">Qwen 2.5 0.5B Instruct (WASM ONNX, ~786 MB)</option>
+            <option value="onnx-community/SmolLM2-360M-Instruct">SmolLM2 360M Instruct (WASM ONNX Lite, ~260 MB)</option>
           </select>
+          <small id="prismbot-capability-summary" class="form-hint" style="display:block;margin-top:6px;"></small>
           <div id="prismbot-webgpu-progress-wrap" class="hidden" style="margin-top:8px;">
             <div class="prismbot-progress-track"><div id="prismbot-webgpu-progress-fill" class="prismbot-progress-fill"></div></div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
               <small id="prismbot-webgpu-status-text" class="form-hint" style="margin:0;"></small>
-              <button type="button" class="btn-secondary hidden" id="prismbot-webgpu-unload-btn" style="padding:3px 10px;font-size:11px;">Unload GPU Model</button>
+              <button type="button" class="btn-secondary hidden" id="prismbot-webgpu-unload-btn" style="padding:3px 10px;font-size:11px;">Unload Local Model</button>
             </div>
           </div>
-          <small class="form-hint">Adapts automatically to your device's GPU, RAM, and storage, and caches weights locally in your browser.</small>
+          <small class="form-hint">Opt-in download: stays off until enabled. Adapts to probed GPU, RAM, and storage, and caches weights locally in your browser.</small>
         </div>
 
         <div class="form-group temp-control">
