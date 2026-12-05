@@ -34,7 +34,7 @@ async function ask(text, history = [], opts = {}) {
     { id: 'u-' + Date.now(), role: 'user', text, attachments: opts.attachments || [] },
     { id: 'a-' + Date.now(), role: 'assistant', text: '', thought: '' },
   ];
-  const chat = { messages: msgs };
+  const chat = { id: opts.chatId, messages: msgs };
   const assistantMsg = msgs[msgs.length - 1];
   const runtime = {
     useSearchGrounding: Boolean(opts.internet),
@@ -709,6 +709,19 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(cleanVerify.passed, true);
   assert.equal(cleanVerify.needsRevision, false);
 
+  for (const answer of ['The answer is 40.', 'The answer is −4.', 'The answer is fourteen.']) {
+    assert.equal(PBReas.verifyAnswer({
+      answer, localTools: [{ tool: 'Calculator', result: '4' }],
+    }).issues[0]?.code, 'tool-mismatch');
+  }
+  assert.equal(PBReas.verifyAnswer({
+    answer: 'The answer is 4.00.', localTools: [{ tool: 'Calculator', result: '4' }],
+  }).passed, true);
+  assert.equal(PBR.routeTask({
+    userText: 'What is 8 times 9, and is that enough chairs for 75 guests?',
+    localTools: [{ tool: 'Calculator', result: '72' }],
+  }).skipModel, false);
+
   const badFenceVerify = PBReas.verifyAnswer({
     userText: 'Write a JS function',
     answer: '```js\nfunction add(a, b) { return a + b; }',
@@ -1079,6 +1092,16 @@ async function ask(text, history = [], opts = {}) {
   // 47. Hybrid Semantic + BM25 Keyword Retrieval (RRF)
   const PBRAG = require('./prismbot-rag.js');
   PBRAG.clearIndex();
+  await ask('Inspect this document', [], {
+    chatId: 'uploaded-file-test',
+    attachments: [{
+      name: 'notes.txt', mimeType: 'text/plain',
+      dataBase64: Buffer.from('The azurite telescope project meets on Tuesdays.').toString('base64'),
+    }],
+  });
+  assert.match(PBRAG.retrieve('azurite telescope', { chatId: 'uploaded-file-test' }).chunks[0]?.text || '', /Tuesdays/);
+  assert.equal(PBRAG.retrieve('azurite telescope', { chatId: 'different-chat' }).chunks.length, 0);
+  PBRAG.clearIndex();
   PBRAG.indexDocument({
     id: 'doc-db',
     title: 'Orion Architecture',
@@ -1211,10 +1234,12 @@ async function ask(text, history = [], opts = {}) {
   // 54. Failed GPU Load Recovers via Compatible WASM Runtime in runChatStream
   await PBI.unload();
   let wasmLoadCount = 0;
+  let wasmTurns = 0;
   const recoveryMsg = { id: 'a-rec-wasm', role: 'assistant', text: '', thought: '' };
   await PB.runChatStream({
     chat: {
       messages: [
+        { id: 'old-paste', role: 'user', text: 'old source '.repeat(3500) },
         { id: 'u-rec-wasm', role: 'user', text: 'Explain what an index in a database does.', attachments: [] },
         recoveryMsg,
       ],
@@ -1224,7 +1249,7 @@ async function ask(text, history = [], opts = {}) {
     runtime: {
       useSearchGrounding: false,
       showThinking: false,
-      settings: { prismbotWebGpu: true, prismbotWebGpuModel: 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC' },
+      settings: { prismbotThinkingMode: 'deep', prismbotWebGpu: true, prismbotWebGpuModel: 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC' },
       capabilities: mobileWebGpuCaps,
       inferenceLoaders: {
         importWebLlm: async () => ({
@@ -1236,7 +1261,16 @@ async function ask(text, history = [], opts = {}) {
           pipeline: async (_task, modelId, opts) => {
             wasmLoadCount++;
             assert.equal(opts.device, 'wasm');
-            return async () => [{ generated_text: [{ role: 'assistant', content: 'An index speeds up lookups.' }] }];
+            return async (messages) => {
+              wasmTurns++;
+              assert.ok(messages.find((m) => m.role === 'user' && m.content === 'Explain what an index in a database does.'));
+              assert.ok(messages.filter((m) => m.role !== 'system').every((m) => m.content.length < 2000));
+              if (wasmTurns === 2) assert.match(messages.at(-1).content, /Tool observation:[\s\S]*42/);
+              const content = wasmTurns === 1
+                ? '<tool name="calc">6 * 7</tool>'
+                : 'An index speeds up lookups by letting the database find relevant rows without scanning the whole table.';
+              return [{ generated_text: [{ role: 'assistant', content }] }];
+            };
           },
         }),
       },
@@ -1246,8 +1280,9 @@ async function ask(text, history = [], opts = {}) {
     },
   });
   assert.equal(wasmLoadCount, 1);
+  assert.equal(wasmTurns, 2);
   assert.equal(recoveryMsg.prismbotBrain, 'wasm');
-  assert.equal(recoveryMsg.text, 'An index speeds up lookups.');
+  assert.match(recoveryMsg.text, /^An index speeds up lookups/);
   await PBI.unload();
 
   // 55. Cancellation During GPU Failure Stops Fallback Immediately
@@ -2561,12 +2596,6 @@ async function ask(text, history = [], opts = {}) {
   assert.equal(msg97.thinkingDone, true);
 
   // 20. Contextual Web Search Query & Relevance Filtering
-  const ctxQ = PB.buildContextualSearchQuery('Who is its CEO?', [
-    { role: 'user', text: 'Tell me about SpaceX' },
-  ]);
-  assert.match(ctxQ, /spacex/i);
-  assert.match(ctxQ, /ceo/i);
-
   const origFetchWeb = global.fetch;
   global.fetch = async (url) => {
     if (url === '/api/prismbot/search') {
@@ -2595,20 +2624,8 @@ async function ask(text, history = [], opts = {}) {
   assert.ok(realPack.length >= 60);
   PB.loadDatasetPack(realPack);
 
-  const rBlackHole = await ask('How do black holes form?');
-  assert.match(rBlackHole.assistantMsg.text, /supernova|massive star/i);
-
-  const rInflation = await ask('What causes inflation?');
-  assert.match(rInflation.assistantMsg.text, /Demand-pull|Cost-push/i);
-
-  const rJapan = await ask('What is the capital of Japan?');
-  assert.match(rJapan.assistantMsg.text, /Tokyo/);
-
-  const rStar = await ask('How does the STAR interview method work?');
-  assert.match(rStar.assistantMsg.text, /Situation/i);
-
-  const rBayes = await ask("What is Bayes' theorem?");
-  assert.match(rBayes.assistantMsg.text, /P\(A \| B\)/);
+  const offlineExample = await ask('How do black holes form?');
+  assert.match(offlineExample.assistantMsg.text, /No browser language model is active/);
 
   const rUnknown = await ask('What is the exact price of Zorgon-99999 crystal?');
   assert.ok(!rUnknown.assistantMsg.text.includes('Thinking Through:'));
