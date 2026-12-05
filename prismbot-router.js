@@ -277,13 +277,15 @@
       intentInfo.intent === 'creative' ||
       intentInfo.secondaryIntent === 'creative' ||
       /\b(explain|why|intuitively|intuition|proof|prove|derive|step[- ]by[- ]step|compare|contrast|analyze|analyse|insight|stand\s+out|trends?|anomal|recommend|write\s+a|draft|compose|poem|haiku|metaphor|analogy|story|essay|email|blog|suggest|advice|how\s+should|what\s+does\s+that\s+mean|interpret|implications?|refactor|debug|also\s+(?:tell|give|write|explain|show|describe|list))\b/i.test(lower);
+    const isMultiPart =
+      /\?\s*\S|\b(?:and|then|also)\s+(?:(?:could|can|would)\s+you\s+)?(?:is|are|does|do|will|can|should|what|which|where|when|who|how|tell|give|write|show|describe|list|calculate|check|find|summari[sz]e)\b/i.test(lower);
     const simpleFileSummaryOnly =
       hasAttachmentReports &&
       !wantsDeepExplanation &&
       /^(?:summarize|profile|inspect|show)\s+(?:this|the)\s+(?:file|csv|json|document|attachment)\b/i.test(lower.trim());
 
     const skipModel =
-      (hasDeterministicToolOutput && !wantsDeepExplanation) || simpleFileSummaryOnly;
+      !isMultiPart && ((hasDeterministicToolOutput && !wantsDeepExplanation) || simpleFileSummaryOnly);
 
     const explicitWebCue = /(https?:\/\/|\bsearch\s+(?:for|about|the\s+web)\b|\blook\s+up\b|\bfind\s+online\b)/i.test(lower);
     const needsWebSearch = Boolean(
