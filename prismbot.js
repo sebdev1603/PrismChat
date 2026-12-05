@@ -1492,6 +1492,18 @@
     return new TextDecoder('utf-8').decode(bytes);
   }
 
+  const decodedAttachments = new WeakMap();
+
+  function readAttachmentText(attachment) {
+    if (typeof attachment.text === 'string' && attachment.text) return attachment.text;
+    if (!attachment.dataBase64) return '';
+    const cached = decodedAttachments.get(attachment);
+    if (cached?.base64 === attachment.dataBase64) return cached.text;
+    const text = decodeBase64Utf8(attachment.dataBase64);
+    decodedAttachments.set(attachment, { base64: attachment.dataBase64, text });
+    return text;
+  }
+
   function chunkAndRetrieveText(text, query, maxChars = 4200, chunkSize = 750, overlap = 120) {
     const clean = String(text || '').trim();
     if (!clean) return '';
@@ -2799,11 +2811,13 @@
 
   async function inspectAttachments(history, userText, logThought, opts = {}) {
     let atts = [];
+    let messageId;
     for (let i = history.length - 1; i >= 0; i--) {
       const m = history[i];
       if (m.role === 'user' && Array.isArray(m.attachments) && m.attachments.length > 0) {
         if (i === history.length - 1 || /\b(file|attachment|document|csv|json|code|script|pdf|image|photo|it|that)\b/i.test(userText)) {
           atts = m.attachments;
+          messageId = m.id ?? i;
         }
         break;
       }
@@ -2811,7 +2825,7 @@
     if (atts.length === 0) return [];
 
     const reports = [];
-    for (const att of atts) {
+    for (const [index, att] of atts.entries()) {
       if (opts.signal?.aborted) break;
       if (!att) continue;
       const name = att.name || 'file';
@@ -2821,19 +2835,20 @@
         reports.push(await analyzeImageMeta(att));
         continue;
       }
-      if (!att.dataBase64) {
+      if (!att.dataBase64 && !att.text) {
         reports.push(`📎 **${name}** (attached earlier in conversation; re-attach to inspect full contents).`);
         continue;
       }
 
       let decoded = '';
       try {
-        decoded = decodeBase64Utf8(att.dataBase64);
+        decoded = readAttachmentText(att);
       } catch {
         reports.push(`📎 **${name}** (${att.mimeType || 'binary'})`);
         continue;
       }
 
+      const indexText = (text) => opts.indexText?.(att, text, att.id || messageId + ':' + index);
       if (lowerName.endsWith('.pdf') || lowerName.endsWith('.docx') || lowerName.endsWith('.xlsx') ||
           att.mimeType === 'application/pdf' ||
           /wordprocessingml|spreadsheetml/i.test(att.mimeType || '')) {
@@ -2851,6 +2866,7 @@
         }
 
         if (serverParsed?.ok && serverParsed.text) {
+          indexText(serverParsed.text);
           const pagesNote = serverParsed.meta?.pages ? `, ~${serverParsed.meta.pages} page(s)` : '';
           const excerpt = chunkAndRetrieveText(serverParsed.text, userText, 4200);
           reports.push(`### 📄 ${name} (${serverParsed.meta?.chars || serverParsed.text.length} chars${pagesNote})\n\n**Extracted & Retrieved Content:**\n${excerpt}`);
@@ -2859,7 +2875,10 @@
         } else {
           reports.push(`📎 **${name}** (${att.mimeType || 'office document'}) — on-device parsing for this binary format is unavailable.`);
         }
-      } else if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) {
+        continue;
+      }
+      indexText(decoded);
+      if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) {
         const csvReport = analyzeCsvFile(name, decoded, userText, logThought, {
           signal: opts.signal,
           maxRows: opts.maxCsvRows,
@@ -3424,10 +3443,19 @@
     localTools.forEach((t) => logThought(`• Tool [${t.tool}] → ${t.result}`));
 
     const textUtilOut = tryTextUtility(userText);
+    const ragApi = typeof window !== 'undefined' ? window.PrismBotRAG : null;
+    const ragChatId = chat?.id || null;
     const attachmentReports = await inspectAttachments(history, userText, logThought, {
       signal,
       allowServerParse: Boolean(runtime.settings?.prismbotAllowServerParse === true),
       maxCsvRows: runtime.settings?.prismbotMaxCsvRows,
+      indexText(attachment, text, id) {
+        if (!ragChatId || signal?.aborted) return;
+        ragApi?.indexDocument({
+          id, chatId: ragChatId, title: attachment.name || 'Attached Document',
+          text, sourceType: 'user_document',
+        });
+      },
     });
     if (signal?.aborted) {
       runtime.markThinkingDone(assistantMsg);
@@ -3527,21 +3555,8 @@
         );
       }
 
-      const ragApi = typeof window !== 'undefined' ? window.PrismBotRAG : null;
       let ragResult = null;
       if (ragApi) {
-        const ragChatId = chat?.id || 'default_chat';
-        for (const att of lastUserMsg?.attachments || []) {
-          if (att?.text) {
-            ragApi.indexDocument({
-              id: att.id || att.name || `att_${Date.now()}`,
-              chatId: ragChatId,
-              title: att.name || 'Attached Document',
-              text: att.text,
-              sourceType: 'user_document',
-            });
-          }
-        }
         const webChunks =
           internetEnabled && webData
             ? [
@@ -3949,8 +3964,12 @@
         for (let i = msgs.length - 1; i >= 0; i--) {
           const atts = msgs[i]?.attachments || [];
           for (const att of atts) {
-            if (att?.text && (att.type === 'text/csv' || /\.csv$/i.test(att.name || '') || att.text.includes(','))) {
-              return att.text;
+            if (!att || !(/\.csv$/i.test(att.name || '') || (att.mimeType || att.type) === 'text/csv')) continue;
+            try {
+              const text = readAttachmentText(att);
+              if (text) return text;
+            } catch {
+              continue;
             }
           }
         }
@@ -4156,12 +4175,20 @@
     const recentSource = Array.isArray(contextBundle?.recentMessages)
       ? contextBundle.recentMessages
       : (chat.messages || []).slice(-12);
-    for (const m of recentSource) {
-      if (!m || m.id === assistantMsg.id) continue;
+    const priorMessages = [];
+    // Bound earlier turns independently so a long paste cannot crowd out the current request.
+    let remainingHistoryChars = 3200;
+    const currentRequest = (chat.messages || []).findLast((message) => message?.role === 'user');
+    for (const m of recentSource.slice().reverse()) {
+      if (!m || m === currentRequest || m.id === assistantMsg.id) continue;
       const text = (m.text || '').trim();
       if (!text) continue;
-      turnMessagesBase.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: text });
+      const excerpt = text.length > 1600 ? chunkAndRetrieveText(text, lastUserText, 1600) : text;
+      if (excerpt.length > remainingHistoryChars) continue;
+      remainingHistoryChars -= excerpt.length;
+      priorMessages.unshift({ role: m.role === 'assistant' ? 'assistant' : 'user', content: excerpt });
     }
+    turnMessagesBase.push(...priorMessages, { role: 'user', content: lastUserText });
 
     const reasoningApi = typeof window !== 'undefined' ? window.PrismBotReasoning : null;
     const toolsApi = typeof window !== 'undefined' ? window.PrismBotTools : null;
@@ -4171,6 +4198,10 @@
     const temperature = runtime.settings?.temperature ?? route?.suggestedTemperature ?? 0.6;
     const webGpuCandidates = candidates.filter((c) => c.backend === 'webgpu');
     const wasmCandidates = candidates.filter((c) => c.backend === 'wasm');
+    const verifyLocalAnswer = (answer) => reasoningApi.verifyAnswer({
+      userText: lastUserText, answer, route, localTools, webData, attachmentReports,
+      budget: reasoningPlan.budget, decomposition: reasoningPlan.decomposition,
+    });
     const attemptList = injectedEngine
       ? candidates
       : [
@@ -4298,16 +4329,7 @@
               reasoningPlan.budget.maxVerificationPasses > 0 &&
               turn < maxTurns - 1
             ) {
-              const verification = reasoningApi.verifyAnswer({
-                userText: lastUserText,
-                answer: sanitized,
-                route,
-                localTools,
-                webData,
-                attachmentReports,
-                budget: reasoningPlan.budget,
-                decomposition: reasoningPlan.decomposition,
-              });
+              const verification = verifyLocalAnswer(sanitized);
               if (verification.needsRevision) {
                 verificationUsed = true;
                 logThought(`   Verifier flagged ${verification.issues.map((i) => i.code).join(', ')} — running 1 targeted revision...`);
@@ -4343,19 +4365,41 @@
           assistantMsg.prismbotModel = targetModel;
           runtime.markThinkingDone(assistantMsg);
 
-          const out = await pipe(turnMessagesBase, {
-            max_new_tokens: Math.min(maxTokens, 384),
-            temperature,
-          });
-          if (signal?.aborted) return { ok: false, aborted: true };
-          const generated = out?.[0]?.generated_text;
-          const rawReply = Array.isArray(generated) ? generated[generated.length - 1]?.content || '' : String(generated || '');
-          const cleanReply = (reasoningApi ? reasoningApi.sanitizePublicAnswer(rawReply) : rawReply).trim();
-          if (!cleanReply) throw new Error('Empty ONNX model output');
-
-          assistantMsg.text = cleanReply;
-          runtime.updateStreamingMessageDOM(assistantMsg);
-          return { ok: true, aborted: false };
+          const turnMessages = turnMessagesBase.slice();
+          const workflowState = { totalCalls: 0, resultsById: {}, lastResult: null };
+          let verificationUsed = false;
+          for (let turn = 0; turn < maxTurns; turn++) {
+            const out = await pipe(turnMessages, {
+              max_new_tokens: Math.min(maxTokens, 384),
+              temperature,
+            });
+            if (signal?.aborted) return { ok: false, aborted: true };
+            const generated = out?.[0]?.generated_text;
+            const rawReply = Array.isArray(generated) ? generated[generated.length - 1]?.content || '' : String(generated || '');
+            const cleanReply = (reasoningApi ? reasoningApi.sanitizePublicAnswer(rawReply) : rawReply).trim();
+            if (turn < maxTurns - 1) {
+              const observation = await executeModelToolCall(rawReply, internetEnabled, assistantMsg, signal, logThought, workflowState, chat);
+              if (signal?.aborted) return { ok: false, aborted: true };
+              if (observation) {
+                turnMessages.push({ role: 'assistant', content: rawReply });
+                turnMessages.push({ role: 'user', content: 'Tool observation:\n' + observation + '\n\nNow write your final answer.' });
+                continue;
+              }
+              if (reasoningApi && reasoningPlan?.budget?.verify && !verificationUsed && reasoningPlan.budget.maxVerificationPasses > 0) {
+                const verification = verifyLocalAnswer(cleanReply);
+                if (verification.needsRevision) {
+                  verificationUsed = true;
+                  turnMessages.push({ role: 'assistant', content: cleanReply || rawReply });
+                  turnMessages.push({ role: 'user', content: verification.revisionPrompt });
+                  continue;
+                }
+              }
+            }
+            if (!cleanReply) throw new Error('Empty ONNX model output');
+            assistantMsg.text = cleanReply;
+            runtime.updateStreamingMessageDOM(assistantMsg);
+            return { ok: true, aborted: false };
+          }
         }
       } catch (err) {
         if (signal?.aborted) {
