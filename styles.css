@@ -2702,6 +2702,15 @@ button {
   animation: panelFade 0.2s ease both;
 }
 
+.pet-gallery-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
 .pet-gallery-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
@@ -2757,13 +2766,14 @@ button {
 
 .pet-card-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   width: 100%;
   margin-top: 4px;
 }
 
 .pet-card-actions .dot-btn {
-  flex: 1;
+  flex: 1 1 40%;
 }
 
 .pet-studio-layout {

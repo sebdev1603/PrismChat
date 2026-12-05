@@ -274,6 +274,9 @@
       uploadedGifUrl: '',
       studioAttachment: null,
       studioGenerated: null,
+      editingPetId: null,
+      studioBeforeEdit: null,
+      lastAgentSpec: null,
       isGeneratingPet: false,
     },
     theme: localStorage.getItem('prismchat_theme') || 'dark',
@@ -379,6 +382,9 @@
     petTabGallery: $('pet-tab-gallery'),
     petTabStudio: $('pet-tab-studio'),
     petGalleryGrid: $('pet-gallery-grid'),
+    petImportBtn: $('pet-import-btn'),
+    petImportInput: $('pet-import-input'),
+    petCancelEditBtn: $('pet-cancel-edit-btn'),
     petAiPromptInput: $('pet-ai-prompt-input'),
     petAiStyleSelect: $('pet-ai-style-select'),
     petPicDropzone: $('pet-pic-dropzone'),
@@ -801,6 +807,13 @@
     els.petTabs.forEach((tab) => {
       tab.addEventListener('click', () => selectPetTab(tab.dataset.petTab));
     });
+    els.petImportBtn.addEventListener('click', () => els.petImportInput.click());
+    els.petImportInput.addEventListener('change', importPetFromFile);
+    els.petCancelEditBtn.addEventListener('click', () => {
+      finishPetEdit();
+      selectPetTab('gallery');
+      els.petGalleryGrid.querySelector('.pet-card.active button')?.focus();
+    });
     els.petStudioAnimPills.querySelectorAll('.pet-anim-pill').forEach((pill) => {
       pill.addEventListener('click', () => {
         state.pet.studioAnim = pill.dataset.petAnim || 'idle';
@@ -812,8 +825,10 @@
     });
     [els.petSpeciesSelect, els.petCustomTypeInput, els.petCustomEmojiInput].forEach((input) => {
       const onBodyChange = () => {
-        state.pet.uploadedGifUrl = '';
-        state.pet.studioGenerated = null;
+        if (!state.pet.editingPetId || input === els.petSpeciesSelect) {
+          state.pet.uploadedGifUrl = '';
+          state.pet.studioGenerated = null;
+        }
         els.petCustomRow.classList.toggle('hidden', els.petSpeciesSelect.value !== 'custom');
         updatePetStudioPreview();
       };
@@ -829,7 +844,7 @@
       els.petColorAccent,
     ].forEach((input) => {
       const onDetailChange = () => {
-        state.pet.uploadedGifUrl = '';
+        if (!state.pet.editingPetId) state.pet.uploadedGifUrl = '';
         updatePetStudioPreview();
       };
       input.addEventListener('input', onDetailChange);
@@ -908,11 +923,42 @@
         showToast('GIF file must be under 4 MB');
         return;
       }
-      state.pet.uploadedGifUrl = await readFileAsDataURL(file);
-      updatePetStudioPreview();
-      showToast('Custom GIF loaded!');
+      try {
+        const url = await readFileAsDataURL(file);
+        if (e.target.files?.[0] !== file) return;
+        if (!url.startsWith('data:image/')) {
+          showToast('Choose an image file for your pet.');
+          return;
+        }
+        state.pet.uploadedGifUrl = url;
+        updatePetStudioPreview();
+        showToast('Custom image loaded!');
+      } catch {
+        showToast('Could not read the pet image.');
+      }
     });
     els.petSaveBtn.addEventListener('click', saveCustomPetFromStudio);
+    if (els.petDownloadSheetBtn) {
+      els.petDownloadSheetBtn.addEventListener('click', () => {
+        if (!window.PrismPet?.buildCodexSpriteSheet) return;
+        const spec = getStudioPetSpec();
+        const atlas = window.PrismPet.buildCodexSpriteSheet(spec, { encodeDataUrl: true });
+        const a = document.createElement('a');
+        a.href = atlas.dataUrl;
+        a.download = `${atlas.manifest.id}-spritesheet-v2.png`;
+        a.click();
+        showToast(`Exported ${atlas.qa.width}×${atlas.qa.height} V2 Sprite Sheet (${atlas.qa.nonEmptyActive} frames)`);
+      });
+    }
+    if (els.petDownloadManifestBtn) {
+      els.petDownloadManifestBtn.addEventListener('click', () => {
+        if (!window.PrismPet?.buildCodexSpriteSheet) return;
+        const spec = getStudioPetSpec();
+        const atlas = window.PrismPet.buildCodexSpriteSheet(spec, { encodeDataUrl: false });
+        downloadPetJson(JSON.stringify(atlas.manifest, null, 2), 'pet.json');
+        showToast('Exported Dots V2 pet.json manifest');
+      });
+    }
 
     document.getElementById('welcome-studio').onclick = () => openPetModal('studio');
 
@@ -4543,11 +4589,14 @@
     return getAllPets().find((p) => p.id === state.pet.activePetId) || null;
   }
 
-  function persistCustomPets() {
+  function persistCustomPets(pets) {
     try {
-      localStorage.setItem('prismchat_custom_pets', JSON.stringify(state.pet.customPets));
+      localStorage.setItem('prismchat_custom_pets', JSON.stringify(pets));
+      state.pet.customPets = pets;
+      return true;
     } catch {
-      // ignore quota errors
+      showToast('Could not save your pet collection. Browser storage may be full.');
+      return false;
     }
   }
 
@@ -4660,6 +4709,68 @@
     else updatePetStudioPreview();
   }
 
+  function downloadPetJson(text, filename) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function importPetFromFile(event) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > 6 * 1024 * 1024) {
+      showToast('Pet JSON files must be 6 MB or smaller.');
+      return;
+    }
+    let spec;
+    try {
+      spec = window.PrismPet.importPetSpec(await file.text());
+    } catch (error) {
+      showToast(error instanceof SyntaxError ? 'Could not read this pet JSON file.' : error.message);
+      return;
+    }
+    await window.PrismPet.preloadPetSprite(spec);
+    if (!persistCustomPets([spec, ...state.pet.customPets])) return;
+    renderPetGallery();
+    showToast(`Imported ${spec.name}.`);
+  }
+
+  function setPetEditMode(petId) {
+    state.pet.editingPetId = petId;
+    const studioTab = [...els.petTabs].find((tab) => tab.dataset.petTab === 'studio');
+    studioTab.textContent = petId ? 'Edit pet' : 'Create a pet';
+    els.petSaveBtn.textContent = petId ? 'Save Changes' : 'Save & Use Pet';
+    els.petCancelEditBtn.classList.toggle('hidden', !petId);
+  }
+
+  function editSavedPet(pet) {
+    if (state.pet.isGeneratingPet) {
+      showToast('Wait for pet generation to finish before editing.');
+      return;
+    }
+    state.pet.studioBeforeEdit ??= getStudioPetSpec();
+    resetPetStudio();
+    setPetEditMode(pet.id);
+    state.pet.lastAgentSpec = pet;
+    applySpecToStudio(pet);
+    els.petRefineRow.classList.remove('hidden');
+    selectPetTab('studio');
+    els.petNameInput.focus();
+  }
+
+  function finishPetEdit() {
+    const draft = state.pet.studioBeforeEdit;
+    resetPetStudio();
+    setPetEditMode(null);
+    state.pet.studioBeforeEdit = null;
+    if (draft) applySpecToStudio(draft);
+  }
+
   function renderPetGallery() {
     if (!window.PrismPet || !els.petGalleryGrid) return;
     els.petGalleryGrid.innerHTML = '';
@@ -4720,13 +4831,29 @@
       actions.appendChild(useBtn);
 
       if (!pet.premade) {
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'dot-btn';
+        editBtn.textContent = 'Edit';
+        editBtn.setAttribute('aria-label', `Edit ${pet.name}`);
+        editBtn.addEventListener('click', () => editSavedPet(pet));
+
+        const exportBtn = document.createElement('button');
+        exportBtn.type = 'button';
+        exportBtn.className = 'dot-btn';
+        exportBtn.textContent = 'Export';
+        exportBtn.setAttribute('aria-label', `Export ${pet.name}`);
+        exportBtn.addEventListener('click', () => {
+          const slug = pet.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+          downloadPetJson(window.PrismPet.exportPetSpec(pet), `${slug || 'custom'}-pet.json`);
+        });
+
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'dot-btn danger';
         delBtn.textContent = 'Delete';
         delBtn.addEventListener('click', () => {
-          state.pet.customPets = state.pet.customPets.filter((p) => p.id !== pet.id);
-          persistCustomPets();
+          if (!persistCustomPets(state.pet.customPets.filter((p) => p.id !== pet.id))) return;
           if (state.pet.activePetId === pet.id) {
             selectActivePet(null);
           } else {
@@ -4734,7 +4861,7 @@
           }
           showToast(`Deleted ${pet.name}`);
         });
-        actions.appendChild(delBtn);
+        actions.append(editBtn, exportBtn, delBtn);
       }
 
       card.appendChild(img);
@@ -4950,6 +5077,7 @@
 
   async function handlePetStudioAttachment(file) {
     if (!file) return;
+    const editingPetId = state.pet.editingPetId;
     const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(file.name);
     if (isImage) {
       if (file.size > 8 * 1024 * 1024) {
@@ -4958,6 +5086,7 @@
       }
       try {
         const reference = await preparePetReference(await readFileAsDataURL(file));
+        if (editingPetId !== state.pet.editingPetId) return;
         state.pet.studioAttachment = { name: file.name, ...reference };
       } catch {
         showToast('Could not read this image. Try a PNG, JPEG or WebP.');
@@ -4969,6 +5098,7 @@
         return;
       }
       const textContent = (await file.text()).slice(0, 4000);
+      if (editingPetId !== state.pet.editingPetId) return;
       state.pet.studioAttachment = {
         name: file.name,
         mimeType: file.type || guessMimeType(file.name),
@@ -5060,7 +5190,8 @@
       els.petAiStyleSelect.value = norm.styleMode || 'stylized';
     }
 
-    state.pet.uploadedGifUrl = '';
+    els.petGifUpload.value = '';
+    state.pet.uploadedGifUrl = norm.customGifUrl;
     state.pet.studioGenerated = {
       shapes: norm.shapes || [],
       svgMarkup: norm.svgMarkup || '',
@@ -5251,9 +5382,14 @@
 
     state.pet.isGeneratingPet = true;
     els.petAiGenerateBtn.disabled = true;
-    els.petAiStatus.textContent = att?.isImage
-      ? '✨ Generating a brand-new AI Pet inspired by your reference picture...'
-      : '✨ Generating AI Pet character artwork...';
+    els.petSaveBtn.disabled = true;
+    els.petCancelEditBtn.disabled = true;
+    if (els.petRefineBtn) els.petRefineBtn.disabled = true;
+    els.petAiStatus.textContent = refinementNote
+      ? `✨ Refining ${state.pet.lastAgentSpec?.name || 'your pet'}...`
+      : att?.isImage
+        ? '✨ AI Pet Agent is inspecting your picture and designing your character...'
+        : '✨ AI Pet Agent is designing your character...';
     els.petAiStatus.classList.remove('hidden');
 
     try {
@@ -5512,6 +5648,9 @@
       els.petAiStatus.textContent = 'Generation failed. Your reference is still here. Try again.';
     } finally {
       els.petAiGenerateBtn.disabled = false;
+      els.petSaveBtn.disabled = false;
+      els.petCancelEditBtn.disabled = false;
+      if (els.petRefineBtn) els.petRefineBtn.disabled = false;
       state.pet.isGeneratingPet = false;
     }
   }
@@ -5520,13 +5659,13 @@
     const selectedSpecies = els.petSpeciesSelect.value;
     const custom = selectedSpecies === 'custom';
     const species = custom ? els.petCustomTypeInput.value.trim() || 'custom buddy' : selectedSpecies;
-    const generated = custom ? state.pet.studioGenerated : null;
+    const generated = state.pet.studioGenerated;
     const body = generated || (custom ? window.PrismPet.parsePetFromPrompt(`make a ${species} pet`) : {});
     return window.PrismPet.normalizePetSpec({
       ...body,
       name: els.petNameInput.value,
       species,
-      emoji: custom ? els.petCustomEmojiInput.value.trim() || body.emoji : '',
+      emoji: custom ? els.petCustomEmojiInput.value.trim() || (generated ? '' : body.emoji) : '',
       styleMode: els.petAiStyleSelect?.value || body.styleMode || 'stylized',
       primaryColor: els.petColorPrimary.value,
       secondaryColor: els.petColorSecondary.value,
@@ -5553,10 +5692,35 @@
   }
 
   function saveCustomPetFromStudio() {
-    if (!window.PrismPet) return;
+    if (!window.PrismPet || state.pet.isGeneratingPet) return;
     const spec = getStudioPetSpec();
-    state.pet.customPets.unshift(spec);
-    persistCustomPets();
+    const editingPetId = state.pet.editingPetId;
+    if (editingPetId) {
+      if (!state.pet.customPets.some((pet) => pet.id === editingPetId)) {
+        finishPetEdit();
+        selectPetTab('gallery');
+        showToast('This pet was removed from your collection.');
+        return;
+      }
+      spec.id = editingPetId;
+      const updatedPets = state.pet.customPets.map((pet) => pet.id === spec.id ? spec : pet);
+      if (!persistCustomPets(updatedPets)) return;
+      finishPetEdit();
+      if (state.pet.activePetId === spec.id) {
+        renderPetStage();
+        renderActiveChat();
+      }
+      selectPetTab('gallery');
+      showToast(`Saved changes to ${spec.name}.`);
+      return;
+    }
+    if (!persistCustomPets([spec, ...state.pet.customPets])) return;
+    resetPetStudio();
+    selectActivePet(spec.id);
+    closeModal('pet-modal');
+  }
+
+  function resetPetStudio() {
     state.pet.uploadedGifUrl = '';
     state.pet.studioGenerated = null;
     state.pet.studioAttachment = null;
@@ -5564,8 +5728,6 @@
     els.petAiPromptInput.value = '';
     els.petAiStatus.classList.add('hidden');
     renderPetStudioAttachmentPreview();
-    selectActivePet(spec.id);
-    closeModal('pet-modal');
   }
 
   function addGeneratedPet(rawSpec, activateNow = false) {
@@ -5575,10 +5737,7 @@
       (p) => p.name.toLowerCase() === spec.name.toLowerCase() && p.species === spec.species
     );
     const saved = existing || spec;
-    if (!existing) {
-      state.pet.customPets.unshift(saved);
-      persistCustomPets();
-    }
+    if (!existing && !persistCustomPets([saved, ...state.pet.customPets])) return null;
     if (activateNow) {
       selectActivePet(saved.id);
     } else {
@@ -5684,7 +5843,7 @@
         addBtn.className = `dot-btn${alreadyAdded ? ' approve' : ''}`;
         addBtn.textContent = alreadyAdded ? '✓ Added to My Pets' : '➕ Add to My Pets';
         addBtn.addEventListener('click', () => {
-          addGeneratedPet(spec, false);
+          if (!addGeneratedPet(spec, false)) return;
           addBtn.className = 'dot-btn approve';
           addBtn.textContent = '✓ Added to My Pets';
         });
@@ -5694,7 +5853,7 @@
         useBtn.className = 'dot-btn';
         useBtn.textContent = 'Use Now';
         useBtn.addEventListener('click', () => {
-          addGeneratedPet(spec, true);
+          if (!addGeneratedPet(spec, true)) return;
           addBtn.className = 'dot-btn approve';
           addBtn.textContent = '✓ Added to My Pets';
         });
@@ -5704,23 +5863,31 @@
         studioBtn.className = 'dot-btn';
         studioBtn.textContent = 'Edit in Studio';
         studioBtn.addEventListener('click', async () => {
-          if (prevUserMsg?.text && els.petAiPromptInput) {
-            els.petAiPromptInput.value = prevUserMsg.text;
-          }
+          let attachment;
           if (imgAtt?.previewUrl) {
             try {
               const reference = await preparePetReference(imgAtt.previewUrl);
-              state.pet.studioAttachment = {
+              attachment = {
                 name: imgAtt.name || 'chat-image.png',
                 ...reference,
               };
-              renderPetStudioAttachmentPreview();
             } catch {
               // ignore
             }
           }
           if ((spec.svgMarkup || spec.spriteDataUrl) && window.PrismPet.preloadPetSprite) {
             await window.PrismPet.preloadPetSprite(spec);
+          }
+          if (state.pet.isGeneratingPet || state.pet.editingPetId) {
+            showToast('Finish your current pet edit or generation first.');
+            openPetModal('studio');
+            return;
+          }
+          resetPetStudio();
+          if (prevUserMsg?.text) els.petAiPromptInput.value = prevUserMsg.text;
+          if (attachment) {
+            state.pet.studioAttachment = attachment;
+            renderPetStudioAttachmentPreview();
           }
           applySpecToStudio(spec);
           openPetModal('studio');

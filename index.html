@@ -717,9 +717,11 @@
 
         <!-- Gallery Tab -->
         <div id="pet-tab-gallery" class="pet-panel active">
-          <p class="dot-subnote">
-            Choose a companion to join your chats.
-          </p>
+          <div class="pet-gallery-toolbar">
+            <p class="dot-subnote">Choose a companion to join your chats.</p>
+            <button type="button" id="pet-import-btn" class="btn-secondary">Import Pet</button>
+            <input type="file" id="pet-import-input" accept=".json,application/json" class="hidden" />
+          </div>
           <div id="pet-gallery-grid" class="pet-gallery-grid"></div>
         </div>
 
@@ -855,7 +857,10 @@
                 </div>
               </details>
 
-              <button type="button" id="pet-save-btn" class="btn-primary">Save &amp; Use Pet</button>
+              <div class="pet-ai-controls">
+                <button type="button" id="pet-save-btn" class="btn-primary">Save &amp; Use Pet</button>
+                <button type="button" id="pet-cancel-edit-btn" class="btn-secondary hidden">Cancel Edit</button>
+              </div>
             </div>
           </div>
         </div>

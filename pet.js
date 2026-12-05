@@ -241,6 +241,33 @@
     };
   }
 
+  function exportPetSpec(raw) {
+    const { id, premade, ...pet } = normalizePetSpec(raw);
+    return JSON.stringify({ format: 'prismchat-pet', version: 1, pet }, null, 2);
+  }
+
+  function importPetSpec(text) {
+    const data = JSON.parse(text);
+    if (data?.format !== 'prismchat-pet' || data.version !== 1) {
+      throw new Error('Choose a PrismChat pet JSON export.');
+    }
+    const pet = data.pet;
+    if (!pet || typeof pet.name !== 'string' || !pet.name.trim() ||
+        typeof pet.species !== 'string' || !pet.species.trim()) {
+      throw new Error('This pet file is missing a name or species.');
+    }
+    for (const artwork of [pet.customGifUrl, pet.spriteDataUrl]) {
+      if (artwork && (typeof artwork !== 'string' || !/^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/]+=*$/i.test(artwork))) {
+        throw new Error('Pet artwork must be embedded in the file.');
+      }
+    }
+    const spec = normalizePetSpec({ ...pet, id: undefined, premade: false });
+    if ((pet.spriteDataUrl && !spec.spriteDataUrl) || (pet.svgMarkup && !spec.svgMarkup)) {
+      throw new Error('This pet contains invalid or oversized artwork.');
+    }
+    return spec;
+  }
+
   function specSignature(spec) {
     if (spec.customGifUrl) return `custom:${spec.customGifUrl}`;
     return [
@@ -1495,6 +1522,8 @@
     VALID_STYLE_MODES,
     PREMADE_PETS,
     normalizePetSpec,
+    exportPetSpec,
+    importPetSpec,
     sanitizeSvgMarkup,
     parsePetFromPrompt,
     preloadPetSprite,
