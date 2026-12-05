@@ -297,16 +297,15 @@
         const numMatch = rhsMatch || (/^\s*[-+]?\d+(?:\.\d+)?\s*$/.test(resStr) ? resStr.match(/[-+]?\d+(?:\.\d+)?/) : null);
         if (numMatch && cleaned.length > 0) {
           const expectedNum = numMatch[1] || numMatch[0];
-          const normalizedCleaned = cleaned.replace(/,/g, '');
-          if (!normalizedCleaned.includes(expectedNum)) {
-            const answerNums = normalizedCleaned.match(/[-+]?\d+(?:\.\d+)?/g) || [];
-            if (answerNums.length > 0) {
-              issues.push({
-                code: 'tool-mismatch',
-                message: `Answer omitted or altered verified ${t.tool} result (${expectedNum}).`,
-              });
-              break;
-            }
+          const answerNums = cleaned
+            .replace(/\u2212/g, '-')
+            .match(/[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[-+]?\d+)?|[-+]?\.\d+(?:e[-+]?\d+)?/gi) || [];
+          if (!answerNums.some((value) => Number(value.replace(/,/g, '')) === Number(expectedNum))) {
+            issues.push({
+              code: 'tool-mismatch',
+              message: `Answer omitted or altered verified ${t.tool} result (${expectedNum}).`,
+            });
+            break;
           }
         }
       }
