@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#171923" />
   <title>PrismChat — Gemini</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -438,12 +439,10 @@
                 <span>Attach</span>
               </button>
 
-              <button type="button" id="search-grounding-btn" class="tool-pill" title="Toggle Google Search grounding" aria-pressed="false">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-                </svg>
-                <span>Search</span>
-              </button>
+              <label id="search-grounding-btn" class="tool-pill internet-pill" title="Allow PrismBot &amp; models to access the internet">
+                <input type="checkbox" id="internet-access-checkbox" />
+                <span>🌐 Internet</span>
+              </label>
 
               <button type="button" id="thinking-toggle-btn" class="tool-pill active" title="Show AI thinking & reasoning process" aria-pressed="true">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -563,6 +562,66 @@
         <div class="form-group">
           <label for="system-prompt-input">Custom System Instructions</label>
           <textarea id="system-prompt-input" rows="3" placeholder="e.g., Be concise, friendly, and include working code examples when relevant."></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="prismbot-thinking-mode">PrismBot Thinking Mode</label>
+          <select id="prismbot-thinking-mode">
+            <option value="fast">Fast — Quick direct answers</option>
+            <option value="balanced" selected>Balanced — Adaptive compute (Recommended)</option>
+            <option value="deep">Deep — Multi-step decomposition &amp; verification</option>
+          </select>
+          <small class="form-hint">Balanced automatically scales reasoning depth to task complexity while keeping simple queries fast.</small>
+        </div>
+        <div class="form-group">
+          <label for="prismbot-training-input">PrismBot Training &amp; Custom Rules</label>
+          <textarea id="prismbot-training-input" rows="2" placeholder="Train PrismBot for your daily workflow... e.g. 'Always give bullet-point action items, write TypeScript, keep answers under 150 words.'"></textarea>
+          <div class="prismbot-train-chips">
+            <button type="button" class="pet-prompt-chip prismbot-train-chip" data-train-rule="Act as an efficient daily assistant: lead with a 1-sentence TL;DR, then clear bulleted action items.">Daily Assistant</button>
+            <button type="button" class="pet-prompt-chip prismbot-train-chip" data-train-rule="Act as a senior coding partner: give clean, runnable code first, explain edge cases briefly, no filler.">Coding Partner</button>
+            <button type="button" class="pet-prompt-chip prismbot-train-chip" data-train-rule="Act as a patient study tutor: break concepts into step-by-step analogies and include a quick practice check.">Study Tutor</button>
+            <button type="button" class="pet-prompt-chip prismbot-train-chip" data-train-rule="Be ultra-concise and direct. Use tables or bullet points instead of long paragraphs.">Concise &amp; Direct</button>
+          </div>
+          <div id="prismbot-server-status" class="prismbot-status-pill"></div>
+        </div>
+        <div class="form-group" id="prismbot-memory-group">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+            <label style="margin:0;">PrismBot Learned Memory</label>
+            <button type="button" class="btn-secondary" id="prismbot-memory-clear-btn" style="padding:3px 10px;font-size:11px;">Clear all</button>
+          </div>
+          <div style="display:flex;gap:6px;margin-bottom:6px;">
+            <input type="text" id="prismbot-memory-search" placeholder="Search stored memories..." style="flex:1;padding:5px 8px;font-size:12px;" />
+            <input type="text" id="prismbot-memory-add-input" placeholder="Add memory..." style="flex:1;padding:5px 8px;font-size:12px;" />
+            <button type="button" class="btn-secondary" id="prismbot-memory-add-btn" style="padding:4px 10px;font-size:11px;">Add</button>
+          </div>
+          <div id="prismbot-memory-list" class="prismbot-memory-list"></div>
+          <small class="form-hint">Stored locally on your device in IndexedDB — never sent to external servers by default.</small>
+        </div>
+        <div class="form-group hidden" id="prismbot-webgpu-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="prismbot-webgpu-checkbox" />
+            <span>Enable On-Device Local AI Model (Opt-in download: WebGPU / WASM)</span>
+          </label>
+          <select id="prismbot-webgpu-model" style="margin-top:8px;">
+            <option value="auto" selected>Auto (Best for this device)</option>
+            <option value="Qwen3-4B-q4f16_1-MLC">Qwen 3 4B (WebGPU High-end, ~2.26 GB)</option>
+            <option value="Llama-3.2-3B-Instruct-q4f16_1-MLC">Llama 3.2 3B Instruct (WebGPU, ~1.85 GB)</option>
+            <option value="Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 Coder 1.5B (WebGPU Coding, ~1.0 GB)</option>
+            <option value="DeepSeek-R1-Distill-Qwen-1.5B-q4f16_1-MLC">DeepSeek-R1 Distill Qwen 1.5B (WebGPU CoT, ~1.05 GB)</option>
+            <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B Instruct (WebGPU Balanced, ~1.0 GB)</option>
+            <option value="Qwen2.5-0.5B-Instruct-q4f32_1-MLC">Qwen 2.5 0.5B Instruct (WebGPU Lite, ~278 MB)</option>
+            <option value="onnx-community/Qwen2.5-0.5B-Instruct">Qwen 2.5 0.5B Instruct (WASM ONNX, ~786 MB)</option>
+            <option value="onnx-community/SmolLM2-360M-Instruct">SmolLM2 360M Instruct (WASM ONNX Lite, ~260 MB)</option>
+          </select>
+          <small id="prismbot-capability-summary" class="form-hint" style="display:block;margin-top:6px;"></small>
+          <div id="prismbot-webgpu-progress-wrap" class="hidden" style="margin-top:8px;">
+            <div class="prismbot-progress-track"><div id="prismbot-webgpu-progress-fill" class="prismbot-progress-fill"></div></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
+              <small id="prismbot-webgpu-status-text" class="form-hint" style="margin:0;"></small>
+              <button type="button" class="btn-secondary hidden" id="prismbot-webgpu-unload-btn" style="padding:3px 10px;font-size:11px;">Unload Local Model</button>
+            </div>
+          </div>
+          <small class="form-hint">Opt-in download: stays off until enabled. Adapts to probed GPU, RAM, and storage, and caches weights locally in your browser.</small>
         </div>
 
         <div class="form-group temp-control">
@@ -734,18 +793,26 @@
               </div>
               <div class="pet-anim-pills" id="pet-studio-anim-pills">
                 <button type="button" class="pet-anim-pill active" data-pet-anim="idle">Idle</button>
-                <button type="button" class="pet-anim-pill" data-pet-anim="walk">Walk</button>
-                <button type="button" class="pet-anim-pill" data-pet-anim="talk">Talk</button>
-                <button type="button" class="pet-anim-pill" data-pet-anim="think">Think</button>
-                <button type="button" class="pet-anim-pill" data-pet-anim="happy">Happy</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="runRight">Run</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="wave">Wave</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="jump">Jump</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="running">Working</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="waiting">Waiting</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="review">Review</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="failed">Failed</button>
+                <button type="button" class="pet-anim-pill" data-pet-anim="sheet">V2 Sheet</button>
               </div>
-              <a id="pet-download-gif-btn" class="link-btn" download="pet.gif" href="#">Download GIF ↗</a>
+              <div class="pet-export-bar">
+                <a id="pet-download-gif-btn" class="link-btn" download="pet.gif" href="#">Download GIF ↗</a>
+                <button type="button" id="pet-download-sheet-btn" class="link-btn">V2 Sheet (1536×2288)</button>
+                <button type="button" id="pet-download-manifest-btn" class="link-btn">pet.json</button>
+              </div>
             </div>
 
             <div class="pet-form-col">
               <div class="pet-ai-creator">
                 <div class="pet-ai-header">
-                  <label for="pet-ai-prompt-input" style="margin-bottom: 0; font-weight: 600;">✨ AI Pet Generator</label>
+                  <label for="pet-ai-prompt-input" style="margin-bottom: 0; font-weight: 600;">✨ AI Pet Agent · Dots V2</label>
                   <select id="pet-ai-style-select" class="pet-ai-style-select" aria-label="Character visual style">
                     <option value="accurate">Realistic / Faithful</option>
                     <option value="illustrated">Illustrated / Anime</option>
@@ -779,6 +846,11 @@
                   <button type="button" id="pet-ai-generate-btn" class="btn-primary">✨ Generate Pet</button>
                 </div>
                 <div role="status" id="pet-ai-status" class="pet-ai-status hidden"></div>
+                <div id="pet-agent-steps" class="pet-agent-steps hidden" aria-live="polite"></div>
+                <div id="pet-refine-row" class="pet-refine-row hidden">
+                  <input type="text" id="pet-refine-input" placeholder="Refine this pet... e.g. 'add a red scarf', 'bigger ears', 'match photo colors'" />
+                  <button type="button" id="pet-refine-btn" class="btn-secondary">Refine</button>
+                </div>
               </div>
 
               <div class="form-group">
@@ -870,7 +942,16 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="pet.js"></script>
-  <script src="app.js"></script>
+  <script defer src="pet.js"></script>
+  <script defer src="pet-agent.js"></script>
+  <script defer src="prismbot-memory.js"></script>
+  <script defer src="prismbot-rag.js"></script>
+  <script defer src="prismbot-context.js"></script>
+  <script defer src="prismbot-router.js"></script>
+  <script defer src="prismbot-reasoning.js"></script>
+  <script defer src="prismbot-tools.js"></script>
+  <script defer src="prismbot-inference.js"></script>
+  <script defer src="prismbot.js"></script>
+  <script defer src="app.js"></script>
 </body>
 </html>

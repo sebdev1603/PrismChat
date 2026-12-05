@@ -15,6 +15,12 @@
       tier: 'auto',
     },
     {
+      id: 'prismbot',
+      label: 'PrismBot 2.0',
+      description: 'Independent built-in AI model — deep data/file reasoning, charts, tools & optional Internet',
+      tier: 'agent',
+    },
+    {
       id: 'gemini-3.5-flash-lite',
       label: 'Fast (Flash-Lite)',
       description: 'Quick everyday answers — works even without signing in',
@@ -239,6 +245,7 @@
     models: [...DEFAULT_MODELS],
     liveModelIds: [],
     selectedModel: 'auto',
+    pendingModelId: null,
     chats: [],
     activeChatId: null,
     attachments: [], // { name, mimeType, dataBase64, previewUrl }
@@ -248,6 +255,10 @@
     abortController: null,
     settings: {
       systemPrompt: '',
+      prismbotTraining: '',
+      prismbotThinkingMode: 'balanced',
+      prismbotWebGpu: false,
+      prismbotWebGpuModel: 'auto',
       temperature: 0.7,
       autoFallback: true,
     },
@@ -273,6 +284,7 @@
       studioAnim: 'idle',
       uploadedGifUrl: '',
       studioAttachment: null,
+      pictureMode: 'transform',
       studioGenerated: null,
       editingPetId: null,
       studioBeforeEdit: null,
@@ -393,9 +405,15 @@
     petAiGenerateBtn: $('pet-ai-generate-btn'),
     petAiAttachmentPreview: $('pet-ai-attachment-preview'),
     petAiStatus: $('pet-ai-status'),
+    petAgentSteps: $('pet-agent-steps'),
+    petRefineRow: $('pet-refine-row'),
+    petRefineInput: $('pet-refine-input'),
+    petRefineBtn: $('pet-refine-btn'),
     petPreviewGif: $('pet-preview-gif'),
     petStudioAnimPills: $('pet-studio-anim-pills'),
     petDownloadGifBtn: $('pet-download-gif-btn'),
+    petDownloadSheetBtn: $('pet-download-sheet-btn'),
+    petDownloadManifestBtn: $('pet-download-manifest-btn'),
     petNameInput: $('pet-name-input'),
     petSpeciesSelect: $('pet-species-select'),
     petCustomRow: $('pet-custom-row'),
@@ -430,12 +448,29 @@
     fileInput: $('file-input'),
     attachBtn: $('attach-btn'),
     searchGroundingBtn: $('search-grounding-btn'),
+    internetAccessCheckbox: $('internet-access-checkbox'),
     thinkingToggleBtn: $('thinking-toggle-btn'),
     sendBtn: $('send-btn'),
     stopBtn: $('stop-btn'),
 
     settingsModal: $('settings-modal'),
     systemPromptInput: $('system-prompt-input'),
+    prismbotTrainingInput: $('prismbot-training-input'),
+    prismbotThinkingMode: $('prismbot-thinking-mode'),
+    prismbotServerStatus: $('prismbot-server-status'),
+    prismbotMemoryList: $('prismbot-memory-list'),
+    prismbotMemoryClearBtn: $('prismbot-memory-clear-btn'),
+    prismbotMemorySearch: $('prismbot-memory-search'),
+    prismbotMemoryAddInput: $('prismbot-memory-add-input'),
+    prismbotMemoryAddBtn: $('prismbot-memory-add-btn'),
+    prismbotWebGpuGroup: $('prismbot-webgpu-group'),
+    prismbotWebGpuCheckbox: $('prismbot-webgpu-checkbox'),
+    prismbotWebGpuModel: $('prismbot-webgpu-model'),
+    prismbotWebGpuProgressWrap: $('prismbot-webgpu-progress-wrap'),
+    prismbotWebGpuProgressFill: $('prismbot-webgpu-progress-fill'),
+    prismbotWebGpuStatusText: $('prismbot-webgpu-status-text'),
+    prismbotWebGpuUnloadBtn: $('prismbot-webgpu-unload-btn'),
+    prismbotCapabilitySummary: $('prismbot-capability-summary'),
     temperatureRange: $('temperature-range'),
     temperatureValue: $('temperature-value'),
     temperatureBadge: $('temperature-badge'),
@@ -780,6 +815,49 @@
     });
     els.settingsBtn.addEventListener('click', openSettingsModal);
     els.demoConnectBtn.addEventListener('click', openAuthModal);
+    if (els.prismbotMemoryClearBtn) {
+      els.prismbotMemoryClearBtn.addEventListener('click', () => {
+        window.PrismBot?.clearLearnedFacts?.();
+        renderPrismbotMemoryList();
+      });
+    }
+    if (els.prismbotMemorySearch) {
+      els.prismbotMemorySearch.addEventListener('input', () => {
+        renderPrismbotMemoryList();
+      });
+    }
+    if (els.prismbotMemoryAddBtn) {
+      els.prismbotMemoryAddBtn.addEventListener('click', () => {
+        const val = els.prismbotMemoryAddInput?.value?.trim();
+        if (!val) return;
+        window.PrismBot?.addMemory?.(val, { priority: 4 });
+        if (els.prismbotMemoryAddInput) els.prismbotMemoryAddInput.value = '';
+        renderPrismbotMemoryList();
+      });
+    }
+    if (els.prismbotWebGpuUnloadBtn) {
+      els.prismbotWebGpuUnloadBtn.addEventListener('click', async () => {
+        await window.PrismBot?.unloadDesktopWebGpu?.();
+        updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
+        showToast('Local browser model unloaded');
+      });
+    }
+    if (els.prismbotWebGpuModel) {
+      els.prismbotWebGpuModel.addEventListener('change', () => {
+        refreshPrismbotCapabilitySummary();
+      });
+    }
+    window.addEventListener('prismbot:webgpu-progress', (ev) => {
+      updatePrismbotWebGpuStatusUI(ev.detail);
+    });
+    window.addEventListener('prismbot:memory-ready', () => {
+      if (els.prismbotMemoryList) renderPrismbotMemoryList();
+    });
+    window.addEventListener('prismbot:memory-error', (ev) => {
+      const detail = ev.detail || {};
+      showToast(`Memory save failed (${detail.operation || 'storage'}): ${detail.message || 'storage unavailable'}`);
+      if (els.prismbotMemoryList) renderPrismbotMemoryList();
+    });
 
     // Prism Dot drawer & actions
     els.dotToggleBtn.addEventListener('click', () => setDotDrawerOpen(!state.dot.open));
@@ -909,13 +987,30 @@
       if (file) handlePetStudioAttachment(file);
       e.target.value = '';
     });
-    els.petAiGenerateBtn.addEventListener('click', generatePetFromStudioPrompt);
+    els.petAiGenerateBtn.addEventListener('click', () => generatePetFromStudioPrompt(''));
     els.petAiPromptInput.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
-        generatePetFromStudioPrompt();
+        generatePetFromStudioPrompt('');
       }
     });
+    if (els.petRefineBtn && els.petRefineInput) {
+      els.petRefineBtn.addEventListener('click', () => {
+        const note = els.petRefineInput.value.trim();
+        if (!note) {
+          showToast('Enter a refinement instruction first');
+          els.petRefineInput.focus();
+          return;
+        }
+        generatePetFromStudioPrompt(note);
+      });
+      els.petRefineInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          els.petRefineBtn.click();
+        }
+      });
+    }
     els.petGifUpload.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -1035,12 +1130,23 @@
       }
     });
 
-    // Google Search grounding toggle
-    els.searchGroundingBtn.addEventListener('click', () => {
-      state.useSearchGrounding = !state.useSearchGrounding;
-      els.searchGroundingBtn.classList.toggle('active', state.useSearchGrounding);
-      els.searchGroundingBtn.setAttribute('aria-pressed', String(state.useSearchGrounding));
-      showToast(state.useSearchGrounding ? 'Google Search grounding enabled' : 'Google Search grounding disabled');
+    // Internet access checkbox (used by PrismBot & Gemini Search grounding)
+    if (els.internetAccessCheckbox) {
+      els.internetAccessCheckbox.addEventListener('change', () => {
+        state.useSearchGrounding = els.internetAccessCheckbox.checked;
+        els.searchGroundingBtn.classList.toggle('active', state.useSearchGrounding);
+        showToast(state.useSearchGrounding ? 'Internet access enabled' : 'Internet access disabled');
+      });
+    }
+
+    document.querySelectorAll('.prismbot-train-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        if (!els.prismbotTrainingInput) return;
+        const rule = chip.dataset.trainRule || '';
+        const cur = els.prismbotTrainingInput.value.trim();
+        els.prismbotTrainingInput.value = cur ? `${cur}\n${rule}` : rule;
+        els.prismbotTrainingInput.focus();
+      });
     });
 
     // AI Thinking / Reasoning toggle
@@ -1196,9 +1302,17 @@
     const keyChanged = key !== state.apiKey;
     state.apiKey = key;
     localStorage.setItem('prismchat_api_key', key);
+    if (els.settingsApiKey) els.settingsApiKey.value = key;
     if (keyChanged) {
       resetPaidWebUnlock(false);
     }
+
+    if (state.pendingModelId && !isOpenAiModelId(state.pendingModelId)) {
+      state.selectedModel = state.pendingModelId;
+    } else if (isOpenAiModelId(state.selectedModel)) {
+      state.selectedModel = 'gemini-4-hydrogen';
+    }
+    state.pendingModelId = null;
 
     const user = {
       id: 'apikey-user',
@@ -1227,6 +1341,7 @@
     state.openaiApiKey = key;
     localStorage.setItem('prismchat_openai_provider', providerKey);
     localStorage.setItem('prismchat_openai_base_url', baseUrl);
+    if (els.settingsOpenaiKey) els.settingsOpenaiKey.value = key;
     if (key) {
       localStorage.setItem('prismchat_openai_key', key);
     } else {
@@ -1237,9 +1352,12 @@
     if (providerKey === 'openrouter') {
       fetchOpenRouterFreeModels();
     }
-    if (cfg.models?.[0]) {
+    if (state.pendingModelId && isOpenAiModelId(state.pendingModelId)) {
+      state.selectedModel = state.pendingModelId;
+    } else if (cfg.models?.[0]) {
       state.selectedModel = cfg.models[0].id;
     }
+    state.pendingModelId = null;
 
     const user = {
       id: `openai-${providerKey}`,
@@ -1300,6 +1418,8 @@
 
   function openAuthModal() {
     hideAuthError();
+    if (els.directApiKey) els.directApiKey.value = state.apiKey || '';
+    if (els.openaiApiKey) els.openaiApiKey.value = state.openaiApiKey || '';
     els.authScreen.classList.remove('hidden');
   }
 
@@ -1540,7 +1660,7 @@
     renderModelDropdown();
     startDotSync();
 
-    if (authMode !== 'demo' && authMode !== 'antigravity' && authMode !== 'guest') {
+    if (authMode !== 'demo' && authMode !== 'antigravity' && authMode !== 'guest' && (state.apiKey || state.accessToken)) {
       fetchAvailableModels();
     }
     if (!matchMedia('(max-width: 768px)').matches) els.promptInput.focus();
@@ -1781,6 +1901,9 @@
       if (model.id === 'auto') {
         badge.className = 'model-badge auto';
         badge.textContent = 'Auto';
+      } else if (model.tier === 'agent') {
+        badge.className = 'model-badge agent';
+        badge.textContent = 'Own Model';
       } else if (isOpenAiModel) {
         if (needsOpenAiKey) {
           badge.className = 'model-badge signin';
@@ -1834,6 +1957,7 @@
           return;
         }
         if (needsOpenAiKey) {
+          state.pendingModelId = model.id;
           els.modelDropdown.classList.add('hidden');
           openAuthModal();
           selectAuthTab('openai');
@@ -1841,6 +1965,7 @@
           return;
         }
         if (needsGeminiSignIn) {
+          state.pendingModelId = model.id;
           els.modelDropdown.classList.add('hidden');
           openAuthModal();
           selectAuthTab('apikey');
@@ -1877,17 +2002,30 @@
       // Strip huge base64 payloads from persisted history to avoid localStorage quota errors
       const compact = state.chats.map((chat) => ({
         ...chat,
-        messages: chat.messages.map((m) => ({
-          ...m,
-          attachments: m.attachments
-            ? m.attachments.map((a) => ({
-                name: a.name,
-                mimeType: a.mimeType,
-                // Keep small thumbnails only
-                previewUrl: a.previewUrl && a.previewUrl.length < 150000 ? a.previewUrl : '',
-              }))
-            : undefined,
-        })),
+        messages: chat.messages.map((m) => {
+          const isPrismbotMsg = m.model === 'prismbot' || Boolean(m.prismbotBrain);
+          const cleanText =
+            isPrismbotMsg && window.PrismBot?.sanitizePublicAnswer
+              ? window.PrismBot.sanitizePublicAnswer(m.text || '')
+              : m.text;
+          const entry = {
+            ...m,
+            text: cleanText,
+            attachments: m.attachments
+              ? m.attachments.map((a) => ({
+                  name: a.name,
+                  mimeType: a.mimeType,
+                  // Keep small thumbnails only
+                  previewUrl: a.previewUrl && a.previewUrl.length < 150000 ? a.previewUrl : '',
+                }))
+              : undefined,
+          };
+          if (isPrismbotMsg) {
+            delete entry.thought;
+            delete entry.prismbotReasoning;
+          }
+          return entry;
+        }),
       }));
       localStorage.setItem(getChatStorageKey(), JSON.stringify(compact));
     } catch {
@@ -1931,6 +2069,9 @@
 
   function deleteChat(chatId) {
     state.chats = state.chats.filter((c) => c.id !== chatId);
+    if (window.PrismBotRAG?.clearChatDocuments) {
+      window.PrismBotRAG.clearChatDocuments(chatId);
+    }
     if (state.activeChatId === chatId) {
       state.activeChatId = null;
     }
@@ -2179,7 +2320,12 @@
       copyBtn.className = 'msg-action-btn';
       copyBtn.textContent = 'Copy';
       copyBtn.addEventListener('click', () => {
-        navigator.clipboard.writeText(msg.text || '');
+        const isPrismbotMsg = msg.model === 'prismbot' || Boolean(msg.prismbotBrain);
+        const textToCopy =
+          isPrismbotMsg && window.PrismBot?.sanitizePublicAnswer
+            ? window.PrismBot.sanitizePublicAnswer(msg.text || '')
+            : (msg.text || '');
+        navigator.clipboard.writeText(textToCopy);
         showToast('Copied to clipboard');
       });
 
@@ -2211,6 +2357,19 @@
       actions.appendChild(regenBtn);
       actions.appendChild(speakBtn);
       actions.appendChild(rememberBtn);
+
+      if (msg.prismbotBrain) {
+        const brainLabels = {
+          webgpu: 'WebGPU Local',
+          server: 'Server AI',
+          builtin: 'Built-in',
+        };
+        const brainBadge = document.createElement('span');
+        brainBadge.className = 'prismbot-brain-badge';
+        brainBadge.textContent = brainLabels[msg.prismbotBrain] || msg.prismbotBrain;
+        if (msg.prismbotModel) brainBadge.title = msg.prismbotModel;
+        actions.appendChild(brainBadge);
+      }
 
       if (msg.model) {
         const modelTag = document.createElement('span');
@@ -2259,7 +2418,7 @@
     return row;
   }
 
-  function renderMarkdownInto(container, text) {
+  function renderMarkdownInto(container, text, skipHighlight = false) {
     if (window.marked) {
       window.marked.setOptions({
         breaks: true,
@@ -2269,13 +2428,13 @@
       const safeMd = text.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
       container.innerHTML = window.marked.parse(safeMd);
 
-      // Enhance code blocks with header + Copy button + highlight.js
+      // Enhance code blocks with header + Copy button + highlight.js (deferred during streaming)
       container.querySelectorAll('pre').forEach((pre) => {
         const codeEl = pre.querySelector('code');
         const langMatch = codeEl?.className.match(/language-([\w+-]+)/);
         const lang = langMatch ? langMatch[1] : 'code';
 
-        if (window.hljs && codeEl) {
+        if (!skipHighlight && window.hljs && codeEl) {
           try {
             window.hljs.highlightElement(codeEl);
           } catch {
@@ -2412,15 +2571,22 @@
     await streamGeminiReply(chat, assistantMsg);
   }
 
+  function isOpenAiModelId(id) {
+    if (!id) return false;
+    const found = state.models.find((m) => m.id === id);
+    if (found) return found.provider === 'openai';
+    return id.includes('/') || /^(?:deepseek-|gpt-|llama)/i.test(id);
+  }
+
   function buildGeminiRequest(endpointUrl) {
     const headers = { 'Content-Type': 'application/json' };
     let url = endpointUrl;
 
-    // If user explicitly provided an API key (either standalone or fallback), use it
-    if (state.authMode === 'apikey' || (state.authMode === 'google' && state.apiKey)) {
+    // Use saved Gemini API key or Google OAuth token regardless of which provider tab was used last
+    if (state.apiKey) {
       const sep = url.includes('?') ? '&' : '?';
       url = `${url}${sep}key=${encodeURIComponent(state.apiKey)}`;
-    } else if (state.authMode === 'google' && state.accessToken) {
+    } else if (state.accessToken) {
       headers['Authorization'] = `Bearer ${state.accessToken}`;
       if (state.gcpProjectId) {
         headers['x-goog-user-project'] = state.gcpProjectId;
@@ -2469,7 +2635,7 @@
     }
     assistantMsg.thought += chunkText;
     assistantMsg.thoughtDurationMs = Date.now() - assistantMsg._thoughtStartTs;
-    setPetAnimState('think');
+    setPetAnimState('waiting');
   }
 
   function markThinkingDone(assistantMsg) {
@@ -2477,7 +2643,7 @@
       assistantMsg.thoughtDurationMs = Date.now() - assistantMsg._thoughtStartTs;
       assistantMsg.thinkingDone = true;
     }
-    setPetAnimState('talk');
+    setPetAnimState('running');
   }
 
   async function runOpenAiStream(chat, assistantMsg, signal, retriedFreeRouter = false) {
@@ -2770,9 +2936,28 @@
     state.abortController = new AbortController();
 
     const targetModelId = assistantMsg.model || state.selectedModel;
+    if (targetModelId === 'prismbot' && window.PrismBot) {
+      await window.PrismBot.runChatStream({
+        chat,
+        assistantMsg,
+        signal: state.abortController.signal,
+        runtime: {
+          useSearchGrounding: state.useSearchGrounding,
+          showThinking: state.showThinking,
+          settings: state.settings,
+          dotMemory: state.dot.memory,
+          appendThoughtChunk,
+          markThinkingDone,
+          updateStreamingMessageDOM,
+        },
+      });
+      finishStream(chat, assistantMsg);
+      return;
+    }
+
     const targetModelObj = state.models.find((m) => m.id === targetModelId);
     if (
-      targetModelObj?.provider === 'openai' ||
+      isOpenAiModelId(targetModelId) ||
       (state.authMode === 'openai' && (!targetModelObj || targetModelObj.id === 'auto'))
     ) {
       await runOpenAiStream(chat, assistantMsg, state.abortController.signal);
@@ -2797,6 +2982,13 @@
     // Local Antigravity mode (isolated on user's machine)
     if (state.authMode === 'antigravity') {
       await runAntigravityStream(chat, assistantMsg, state.abortController.signal);
+      finishStream(chat, assistantMsg);
+      return;
+    }
+
+    if (!state.apiKey && !state.accessToken) {
+      assistantMsg.text =
+        '⚠️ **Gemini API key needed.** Click **Sign in** → **AI Studio Key** (or **Settings**) to add your free Gemini API key.';
       finishStream(chat, assistantMsg);
       return;
     }
@@ -2990,10 +3182,15 @@
   function updateStreamingMessageDOM(assistantMsg) {
     if (pendingStreamPaints.has(assistantMsg)) return;
     pendingStreamPaints.add(assistantMsg);
-    requestAnimationFrame(() => {
-      pendingStreamPaints.delete(assistantMsg);
-      if (assistantMsg.isStreaming) paintStreamingMessage(assistantMsg);
-    });
+    const delay = window.innerWidth <= 768 ? 90 : 0;
+    const schedule = () => {
+      requestAnimationFrame(() => {
+        pendingStreamPaints.delete(assistantMsg);
+        if (assistantMsg.isStreaming) paintStreamingMessage(assistantMsg);
+      });
+    };
+    if (delay > 0) setTimeout(schedule, delay);
+    else schedule();
   }
 
   function paintStreamingMessage(assistantMsg) {
@@ -3036,7 +3233,7 @@
 
     const md = body.querySelector('.markdown-body');
     if (md) {
-      renderMarkdownInto(md, assistantMsg.text);
+      renderMarkdownInto(md, assistantMsg.text, true);
     }
 
     // Keep pinned to bottom if user is already near bottom
@@ -3055,7 +3252,8 @@
     persistChats();
     renderActiveChat();
     if (getActivePet()) {
-      triggerPetHappy(true);
+      const isErr = Boolean(assistantMsg.spikeError) || (assistantMsg.text || '').startsWith('⚠️');
+      triggerPetHappy(true, isErr ? 'failed' : 'review');
     }
   }
 
@@ -3473,9 +3671,175 @@
     els.temperatureBadge.className = `temp-badge ${cls}`;
   }
 
+  function renderPrismbotMemoryList() {
+    if (!els.prismbotMemoryList) return;
+    const filter = els.prismbotMemorySearch?.value?.trim() || '';
+    const memories = window.PrismBot?.getMemories?.({ filter }) || [];
+    const persistStatus = window.PrismBotMemory?.getPersistenceStatus?.();
+    els.prismbotMemoryList.innerHTML = '';
+    if (persistStatus?.lastError) {
+      const errBanner = document.createElement('div');
+      errBanner.className = 'form-hint';
+      errBanner.style.color = '#ef4444';
+      errBanner.style.marginBottom = '6px';
+      errBanner.textContent = `Storage error (${persistStatus.lastError.operation}): ${persistStatus.lastError.message}`;
+      els.prismbotMemoryList.appendChild(errBanner);
+    }
+    if (memories.length === 0) {
+      const empty = document.createElement('small');
+      empty.className = 'form-hint';
+      empty.textContent = filter
+        ? 'No memories match your filter.'
+        : 'No learned facts yet. Say "remember that ..." in PrismBot chat or add one above.';
+      els.prismbotMemoryList.appendChild(empty);
+      return;
+    }
+    memories.forEach((mem, idx) => {
+      const row = document.createElement('div');
+      row.className = 'prismbot-memory-item';
+      const txt = document.createElement('span');
+      txt.textContent = mem.text;
+      txt.style.flex = '1';
+
+      const actions = document.createElement('div');
+      actions.style.display = 'flex';
+      actions.style.gap = '4px';
+      actions.style.alignItems = 'center';
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'prismbot-memory-del';
+      pinBtn.title = mem.pinned ? 'Unpin memory' : 'Pin high-priority memory';
+      pinBtn.textContent = mem.pinned ? '★' : '☆';
+      pinBtn.addEventListener('click', () => {
+        window.PrismBot?.updateMemory?.(mem.id, { pinned: !mem.pinned, priority: !mem.pinned ? 5 : 3 });
+        renderPrismbotMemoryList();
+      });
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'prismbot-memory-del';
+      editBtn.title = 'Edit memory';
+      editBtn.textContent = '✎';
+      editBtn.addEventListener('click', () => {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = mem.text;
+        input.style.flex = '1';
+        input.style.padding = '3px 6px';
+        input.style.fontSize = '12px';
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'btn-secondary';
+        saveBtn.textContent = 'Save';
+        saveBtn.style.padding = '2px 8px';
+        saveBtn.style.fontSize = '11px';
+        saveBtn.addEventListener('click', () => {
+          const updated = input.value.trim();
+          if (updated) window.PrismBot?.updateMemory?.(mem.id, { text: updated });
+          renderPrismbotMemoryList();
+        });
+        row.innerHTML = '';
+        row.appendChild(input);
+        row.appendChild(saveBtn);
+        input.focus();
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'prismbot-memory-del';
+      delBtn.title = 'Remove fact';
+      delBtn.textContent = '✕';
+      delBtn.addEventListener('click', () => {
+        if (window.PrismBot?.deleteMemory && mem.id) {
+          window.PrismBot.deleteMemory(mem.id);
+        } else {
+          window.PrismBot?.deleteLearnedFact?.(idx);
+        }
+        renderPrismbotMemoryList();
+      });
+
+      actions.appendChild(pinBtn);
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(txt);
+      row.appendChild(actions);
+      els.prismbotMemoryList.appendChild(row);
+    });
+  }
+
+  async function refreshPrismbotCapabilitySummary() {
+    if (!els.prismbotCapabilitySummary || !window.PrismBotInference?.detectDeviceCapabilities) return;
+    els.prismbotCapabilitySummary.textContent = 'Probing local runtime capabilities...';
+    try {
+      const caps = await window.PrismBotInference.detectDeviceCapabilities();
+      const selectedId = els.prismbotWebGpuModel?.value || state.settings.prismbotWebGpuModel || 'auto';
+      const chosen = window.PrismBotInference.selectBestModel(caps, {
+        preferredModel: selectedId,
+        taskType: 'general',
+        allowWasm: true,
+      });
+      const runtimes = [];
+      if (caps.hasWebGpu) runtimes.push(`WebGPU${caps.hasF16 ? ' (f16)' : ''}`);
+      if (caps.hasWasm) runtimes.push('WASM');
+      const runtimeLabel = runtimes.length ? runtimes.join(' + ') : 'None';
+      const storageLabel = caps.storageEstimated ? `${caps.availableStorageMB} MB free` : 'storage unestimated';
+      const sizeLabel = chosen?.downloadMB
+        ? `Est. download: ~${chosen.downloadMB >= 1000 ? `${(chosen.downloadMB / 1000).toFixed(2)} GB` : `${chosen.downloadMB} MB`} (${chosen.id})`
+        : 'No compatible runtime';
+      els.prismbotCapabilitySummary.textContent = `Runtimes: ${runtimeLabel} · ${storageLabel} · ${sizeLabel}`;
+    } catch {
+      els.prismbotCapabilitySummary.textContent = '';
+    }
+  }
+
+  function updatePrismbotWebGpuStatusUI(status) {
+    if (!els.prismbotWebGpuProgressWrap) return;
+    const st = status || {};
+    const visible = Boolean(st.loading || st.loaded || st.text);
+    els.prismbotWebGpuProgressWrap.classList.toggle('hidden', !visible);
+    if (els.prismbotWebGpuProgressFill) {
+      const pct = Math.max(0, Math.min(100, Number(st.progress) || 0));
+      els.prismbotWebGpuProgressFill.style.width = `${pct}%`;
+    }
+    if (els.prismbotWebGpuStatusText) {
+      els.prismbotWebGpuStatusText.textContent = st.text || '';
+    }
+    if (els.prismbotWebGpuUnloadBtn) {
+      els.prismbotWebGpuUnloadBtn.classList.toggle('hidden', !st.loaded);
+    }
+  }
+
   function openSettingsModal() {
     const isLoggedOut = state.authMode === 'guest' || state.authMode === 'demo';
     els.systemPromptInput.value = state.settings.systemPrompt || '';
+    if (els.prismbotTrainingInput) {
+      els.prismbotTrainingInput.value = state.settings.prismbotTraining || '';
+    }
+    if (els.prismbotThinkingMode) {
+      els.prismbotThinkingMode.value = state.settings.prismbotThinkingMode || 'balanced';
+    }
+    if (els.prismbotServerStatus) {
+      els.prismbotServerStatus.textContent = 'PrismBot runs on this device.';
+    }
+    renderPrismbotMemoryList();
+    const localEligible = Boolean(
+      window.PrismBot?.isLocalInferenceEligible?.() ??
+      (window.PrismBot?.isDesktopWebGpuEligible?.() || typeof WebAssembly === 'object')
+    );
+    if (els.prismbotWebGpuGroup) {
+      els.prismbotWebGpuGroup.classList.toggle('hidden', !localEligible);
+    }
+    if (els.prismbotWebGpuCheckbox) {
+      els.prismbotWebGpuCheckbox.checked = localEligible && state.settings.prismbotWebGpu === true;
+    }
+    if (els.prismbotWebGpuModel) {
+      els.prismbotWebGpuModel.value = state.settings.prismbotWebGpuModel || 'auto';
+    }
+    if (localEligible) {
+      updatePrismbotWebGpuStatusUI(window.PrismBot?.getDesktopWebGpuStatus?.());
+      refreshPrismbotCapabilitySummary();
+    }
     const tempVal = state.settings.temperature ?? 0.7;
     els.temperatureRange.value = String(tempVal);
     updateTemperatureUI(tempVal);
@@ -3499,6 +3863,23 @@
     const isLoggedOut = state.authMode === 'guest' || state.authMode === 'demo';
     const prevApiKey = state.apiKey;
     state.settings.systemPrompt = els.systemPromptInput.value;
+    if (els.prismbotTrainingInput) {
+      state.settings.prismbotTraining = els.prismbotTrainingInput.value;
+    }
+    if (els.prismbotThinkingMode) {
+      state.settings.prismbotThinkingMode = els.prismbotThinkingMode.value || 'balanced';
+    }
+    const localEligible = Boolean(
+      window.PrismBot?.isLocalInferenceEligible?.() ??
+      (window.PrismBot?.isDesktopWebGpuEligible?.() || typeof WebAssembly === 'object')
+    );
+    if (els.prismbotWebGpuCheckbox) {
+      state.settings.prismbotWebGpu = localEligible && els.prismbotWebGpuCheckbox.checked;
+    }
+    if (els.prismbotWebGpuModel) {
+      state.settings.prismbotWebGpuModel =
+        els.prismbotWebGpuModel.value || 'auto';
+    }
     state.settings.temperature = parseFloat(els.temperatureRange.value) || 0.7;
     state.settings.autoFallback = els.settingsAutoFallback.checked;
     state.gcpProjectId = els.settingsGcpProject.value.trim();
@@ -3646,7 +4027,7 @@
         'name, species (any short label describing what it is), styleMode ("accurate" for realistic/detailed/faithful artwork, or "stylized" for cute cartoon), ' +
         'emoji (optional), primaryColor (hex), secondaryColor (hex), accentColor (hex), eyeStyle (cute, happy, visor, starry, sleepy), ' +
         'accessory (none, hat, headphones, crown, bow, halo, glasses), personality (short description), addFace (boolean — set false for realistic/accurate artwork or SVG portraits that already depict their own features), ' +
-        'and EITHER svgMarkup (preferred for realistic/accurate style: a crisp, detailed, gradient-shaded single-line SVG string using single quotes for all XML attributes, e.g. `<svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 128 128\'>...</svg>`, with linearGradient/radialGradient lighting and realistic proportions) ' +
+        'and EITHER svgMarkup (preferred for realistic/accurate style: a crisp, detailed, gradient-shaded single-line SVG string using single quotes for all XML attributes, e.g. `<svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 128 128\'>...</svg>`, organized into semantic `<g data-part=\'tail|wings|legs|body|arms|head|eyes|accessory\'>` groups for articulated animation) ' +
         'OR shapes (for stylized/cartoony style: an array of 2D primitives in 0..64 coords with optional part tags and faceY). ' +
         'PrismChat will automatically animate your artwork into looping Idle, Walk, Talk, Think, and Happy GIFs!'
     );
@@ -4355,7 +4736,6 @@
 
     const pointer = { active: false, x: 60, y: 60 };
     const droplets = [];
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     function buildSmoothClosedPath(pts, tension = 0.55) {
       const n = pts.length;
@@ -4424,7 +4804,7 @@
       }
 
       // Spawn prism droplets
-      if (particlesGroup && !reducedMotion) {
+      if (particlesGroup) {
         for (let i = 0; i < 7; i++) {
           const angle = (Math.PI * 2 * i) / 7 + Math.random() * 0.5;
           const speed = 1.4 + Math.random() * 1.8;
@@ -4444,21 +4824,24 @@
       }
     });
 
-    if (reducedMotion) {
-      outerPath.setAttribute('d', buildSmoothClosedPath(nodes, 0.55));
-      innerPath.setAttribute('d', buildSmoothClosedPath(innerNodes, 0.6));
-      return;
-    }
-
+    const isMobilePerf = window.matchMedia('(max-width: 768px), (pointer: coarse)').matches;
     let t = 0;
-    let frame;
-    function tick() {
+    let frame = 0;
+    let lastTickTs = 0;
+    let isVisible = true;
+    function tick(now = 0) {
+      if (document.hidden || !isVisible || els.welcomeScreen.classList.contains('hidden')) {
+        frame = 0;
+        return;
+      }
       frame = requestAnimationFrame(tick);
+      if (isMobilePerf && now - lastTickTs < 44) return;
+      lastTickTs = now;
 
-      t += 0.032;
+      t += isMobilePerf ? 0.048 : 0.032;
 
-      // Subtle fluid gradient rotation
-      if (grad) {
+      // Subtle fluid gradient rotation (skip on mobile to avoid SVG filter re-rasterization)
+      if (grad && !isMobilePerf) {
         const gx = 60 + Math.cos(t * 0.5) * 46;
         const gy = 60 + Math.sin(t * 0.5) * 46;
         grad.setAttribute('x1', (120 - gx).toFixed(1));
@@ -4532,9 +4915,20 @@
     }
 
     new IntersectionObserver(([entry]) => {
+      isVisible = entry.isIntersecting;
       cancelAnimationFrame(frame);
-      if (entry.isIntersecting) frame = requestAnimationFrame(tick);
+      frame = 0;
+      if (isVisible && !document.hidden) frame = requestAnimationFrame(tick);
     }).observe(iconWrap);
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      } else if (isVisible && !frame && !els.welcomeScreen.classList.contains('hidden')) {
+        frame = requestAnimationFrame(tick);
+      }
+    });
   }
 
   // -------------------- AI Pet Characters & Animated GIF Stage --------------------
@@ -4568,7 +4962,7 @@
     if (state.pet.strollInterval) clearInterval(state.pet.strollInterval);
     state.pet.strollInterval = setInterval(() => {
       if (
-        !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches &&
+        !document.hidden &&
         !state.isStreaming &&
         getActivePet() && els.petModal.classList.contains('hidden') &&
         state.pet.currentAnim === 'idle' &&
@@ -4609,7 +5003,7 @@
     renderActiveChat();
     const pet = getActivePet();
     if (pet) {
-      triggerPetHappy(false);
+      triggerPetHappy(false, 'wave');
       showPetBubble(`Hi! I'm ${pet.name}!`);
       showToast(`Active Pet: ${pet.name}`);
     } else {
@@ -4620,36 +5014,54 @@
   function setPetAnimState(animName) {
     const pet = getActivePet();
     if (!pet || !window.PrismPet) return;
-    const valid = window.PrismPet.ANIM_STATES.includes(animName) ? animName : 'idle';
+    const valid = window.PrismPet.resolveAnimState
+      ? window.PrismPet.resolveAnimState(animName)
+      : (window.PrismPet.ANIM_STATES.includes(animName) ? animName : 'idle');
     state.pet.currentAnim = valid;
     const gifs = window.PrismPet.generatePetGifs(pet);
     if (els.petStageGif) {
-      els.petStageGif.src = gifs[matchMedia('(prefers-reduced-motion: reduce)').matches ? 'still' : valid];
+      if (valid === 'idle' && window.innerWidth <= 768 && !els.petStageGif.dataset.gifReady) {
+        els.petStageGif.src = gifs.still;
+        const warmGif = () => {
+          if (state.pet.currentAnim === 'idle' && getActivePet()?.id === pet.id) {
+            els.petStageGif.src = gifs.idle;
+            els.petStageGif.dataset.gifReady = '1';
+          }
+        };
+        if (window.requestIdleCallback) window.requestIdleCallback(warmGif, { timeout: 600 });
+        else setTimeout(warmGif, 120);
+      } else {
+        els.petStageGif.src = gifs[valid] || gifs.idle;
+      }
     }
     if (els.petStageState) {
-      els.petStageState.textContent = valid;
+      els.petStageState.textContent = valid === 'runRight' || valid === 'runLeft' ? 'run' : valid;
     }
     if (els.petStage) {
-      els.petStage.classList.toggle('walking', valid === 'walk');
+      els.petStage.classList.toggle('walking', valid === 'runRight' || valid === 'runLeft');
     }
   }
 
+  let petWalkDirToggle = false;
   function triggerPetWalk(durationMs = 4500) {
     if (!getActivePet() || state.isStreaming) return;
     clearTimeout(state.pet.walkTimer);
-    setPetAnimState('walk');
+    petWalkDirToggle = !petWalkDirToggle;
+    const dirState = petWalkDirToggle ? 'runLeft' : 'runRight';
+    setPetAnimState(dirState);
     state.pet.walkTimer = setTimeout(() => {
-      if (!state.isStreaming && state.pet.currentAnim === 'walk') {
+      if (!state.isStreaming && (state.pet.currentAnim === 'runRight' || state.pet.currentAnim === 'runLeft')) {
         setPetAnimState('idle');
       }
     }, durationMs);
   }
 
-  function triggerPetHappy(fromReply = false) {
+  function triggerPetHappy(fromReply = false, overrideState = '') {
     const pet = getActivePet();
     if (!pet) return;
     clearTimeout(state.pet.happyTimer);
-    setPetAnimState('happy');
+    const targetState = overrideState || (fromReply ? 'review' : 'jump');
+    setPetAnimState(targetState);
     if (!fromReply) {
       const lines = [
         `Ready to help!`,
@@ -4659,10 +5071,52 @@
       showPetBubble(lines[Math.floor(Math.random() * lines.length)]);
     }
     state.pet.happyTimer = setTimeout(() => {
-      if (!state.isStreaming && state.pet.currentAnim === 'happy') {
+      if (!state.isStreaming && state.pet.currentAnim === targetState) {
         setPetAnimState('idle');
       }
-    }, 2500);
+    }, targetState === 'failed' ? 3000 : 2500);
+  }
+
+  // 16-direction cursor-look tracking (desktop pointer only; skip on touch devices)
+  if (!window.matchMedia('(pointer: coarse)').matches) {
+    let lookResetTimer = null;
+    let lookRaf = 0;
+    document.addEventListener('pointermove', (e) => {
+      if (lookRaf) return;
+      lookRaf = requestAnimationFrame(() => {
+        lookRaf = 0;
+        const pet = getActivePet();
+        if (
+          !pet ||
+          !window.PrismPet?.renderLookFrameDataUrl ||
+          state.isStreaming ||
+          state.pet.currentAnim !== 'idle' ||
+          els.petStage.classList.contains('hidden') ||
+          !els.petModal.classList.contains('hidden')
+        ) {
+          return;
+        }
+        const rect = els.petStageGif?.getBoundingClientRect();
+        if (!rect || !rect.width) return;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
+        if (dist < 28 || dist > 560) return;
+
+        // Clockwise 16-direction index (0 = up, 4 = right, 8 = down, 12 = left)
+        const angle = Math.atan2(e.clientY - cy, e.clientX - cx) + Math.PI / 2;
+        const norm = ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const dirIdx = Math.round((norm / (Math.PI * 2)) * 16) % 16;
+        els.petStageGif.src = window.PrismPet.renderLookFrameDataUrl(pet, dirIdx);
+
+        clearTimeout(lookResetTimer);
+        lookResetTimer = setTimeout(() => {
+          if (state.pet.currentAnim === 'idle' && !state.isStreaming) {
+            setPetAnimState('idle');
+          }
+        }, 1100);
+      });
+    });
   }
 
   function showPetBubble(text) {
@@ -4899,7 +5353,7 @@
         const imgData = wCtx.getImageData(0, 0, W, W);
         const px = imgData.data;
 
-        // Smart corner flood-fill background removal for solid/studio backdrops
+        // Smart corner flood-fill background removal for solid/studio backdrops (skip if image already has alpha)
         if (removeBg && dw >= 8 && dh >= 8) {
           const x0 = dx;
           const y0 = dy;
@@ -4911,7 +5365,15 @@
             (y1 * W + x0) * 4,
             (y1 * W + x1) * 4,
           ];
-          const allOpaque = corners.every((o) => px[o + 3] >= 220);
+          let borderTransparent = 0;
+          let borderTotal = 0;
+          for (let x = x0; x <= x1; x++) {
+            borderTotal += 2;
+            if (px[(y0 * W + x) * 4 + 3] < 200) borderTransparent++;
+            if (px[(y1 * W + x) * 4 + 3] < 200) borderTransparent++;
+          }
+          const hasExistingAlpha = borderTransparent > borderTotal * 0.25;
+          const allOpaque = !hasExistingAlpha && corners.every((o) => px[o + 3] >= 220);
           if (allOpaque) {
             const avgR = corners.reduce((acc, o) => acc + px[o], 0) / 4;
             const avgG = corners.reduce((acc, o) => acc + px[o + 1], 0) / 4;
@@ -5006,8 +5468,8 @@
         spCtx.drawImage(workCanvas, sx, sy, sw, sh, fX, fY, fW, fH);
 
         let spriteDataUrl = spriteCanvas.toDataURL('image/png');
-        if (spriteDataUrl.length > 92000) {
-          spriteDataUrl = spriteCanvas.toDataURL('image/webp', 0.88);
+        if (spriteDataUrl.length > 320000) {
+          spriteDataUrl = spriteCanvas.toDataURL('image/webp', 0.9);
         }
 
         // Extract 3 dominant foreground colors from cropped sprite
@@ -5143,11 +5605,22 @@
     info.appendChild(nameEl);
 
     if (att.isImage) {
-      const refHint = document.createElement('div');
-      refHint.className = 'pet-sprite-toggle';
-      refHint.style.cursor = 'default';
-      refHint.textContent = 'Reference for the silhouette, colours and markings';
-      info.appendChild(refHint);
+      const modeRow = document.createElement('div');
+      modeRow.className = 'pet-pic-mode-row';
+      const modeSelect = document.createElement('select');
+      modeSelect.className = 'pet-pic-mode-select';
+      modeSelect.setAttribute('aria-label', 'Reference image mode');
+      modeSelect.innerHTML =
+        '<option value="transform">AI Transform (redesign subject)</option>' +
+        '<option value="photo">Animate Photo Cutout (keep original image)</option>';
+      modeSelect.value = state.pet.pictureMode || 'transform';
+      modeSelect.addEventListener('change', (e) => {
+        e.stopPropagation();
+        state.pet.pictureMode = modeSelect.value;
+      });
+      modeSelect.addEventListener('click', (e) => e.stopPropagation());
+      modeRow.appendChild(modeSelect);
+      info.appendChild(modeRow);
     }
     els.petAiAttachmentPreview.appendChild(info);
 
@@ -5283,102 +5756,53 @@
     return collected;
   }
 
-  async function generateAiPetImage(promptText, styleMode, att) {
-    const styleDescriptions = {
-      accurate: 'Photorealistic, lifelike studio character portrait with realistic textures, anatomy, and natural lighting',
-      illustrated: 'High-detail anime and digital character illustration with expressive clean linework and rich shading',
-      render3d: 'Clean stylized 3D character render with soft global illumination, tactile materials, and studio rim light',
-      pixel: 'Crisp 32-bit pixel art character sprite with clean pixel silhouette and vivid shading',
-      stylized: 'Handcrafted animated companion sprite, expressive pose, readable silhouette, soft shading and distinctive subject-specific details',
-    };
-    const styleDesc = styleDescriptions[styleMode] || styleDescriptions.accurate;
-    const baseReq =
-      promptText ||
-      (att?.isImage
-        ? 'Transform the subject of the attached reference picture into a standalone expressive companion character.'
-        : 'Create a charming standalone companion character.');
-
-    let imagePrompt =
-      `Create an isolated single centered full-body character on a solid pure white #FFFFFF background, clean edges, no text, no watermark, no border, no frame.\n` +
-      `Style: ${styleDesc}.\n` +
-      `Character request: ${baseReq}`;
-
-    if (att?.isImage && att.dataBase64) {
-      imagePrompt +=
-        '\nReference picture attached: faithfully preserve the subject identity, face/features, markings, key colors, and vibe from the attached picture while adapting it to the style and prompt above.';
-    }
-
-    try {
-      if (state.authMode === 'apikey' || state.authMode === 'google') {
-        const imgModels = ['gemini-3.5-flash-image', 'gemini-2.5-flash-image'];
-        for (const imgModel of imgModels) {
-          const endpoint = `${GEMINI_API_BASE}/models/${encodeURIComponent(imgModel)}:generateContent`;
-          const { url, headers } = buildGeminiRequest(endpoint);
-          const parts = [];
-          if (att?.isImage && att.dataBase64 && att.mimeType) {
-            parts.push({ inlineData: { mimeType: att.mimeType, data: att.dataBase64 } });
-          }
-          parts.push({ text: imagePrompt });
-
-          const resp = await fetch(url, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts }],
-              generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
-            }),
-          });
-          if (!resp.ok) continue;
-          const data = await resp.json();
-          const resParts = data.candidates?.[0]?.content?.parts || [];
-          const imgPart = resParts.find((p) => (p.inlineData && p.inlineData.data) || (p.inline_data && p.inline_data.data));
-          const blob = imgPart?.inlineData || imgPart?.inline_data;
-          if (blob?.data) {
-            const mime = blob.mimeType || blob.mime_type || 'image/png';
-            const rawImgDataUrl = `data:${mime};base64,${blob.data}`;
-            const processed = await analyzeImageAttachment(rawImgDataUrl, true, true);
-            if (processed?.spriteDataUrl) {
-              return { ...processed, modelUsed: imgModel };
-            }
-          }
-        }
-      } else if (state.authMode === 'guest') {
-        const resp = await fetch('/api/guest/pet-image', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: imagePrompt,
-            styleMode,
-            attachment: att?.isImage && att.dataBase64 ? { mimeType: att.mimeType, dataBase64: att.dataBase64 } : null,
-          }),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data.imageDataUrl) {
-            const processed = await analyzeImageAttachment(data.imageDataUrl, true, true);
-            if (processed?.spriteDataUrl) {
-              return { ...processed, modelUsed: data.model || 'guest-image' };
-            }
-          }
-        }
-      }
-    } catch {
-      // Graceful fallback handled by caller
-    }
-    return null;
+  function renderAgentStepProgress(stepState) {
+    if (!els.petAgentSteps) return;
+    const labels = [
+      ['brief', '1. Brief & vision setup'],
+      ['concept', '2. Base character concept'],
+      ['snap', '3. Pixel-snap & alignment'],
+      ['atlas', '4. Build 8×11 V2 sprite sheet (73 frames)'],
+      ['qa', '5. Visual QA (pet_check) & package'],
+    ];
+    els.petAgentSteps.classList.remove('hidden');
+    els.petAgentSteps.innerHTML = '';
+    labels.forEach(([id, title]) => {
+      const info = stepState[id] || { status: 'pending', detail: '' };
+      const row = document.createElement('div');
+      row.className = `pet-agent-step ${info.status}`;
+      const icon = document.createElement('span');
+      icon.className = 'pet-agent-step-icon';
+      icon.textContent =
+        info.status === 'done'
+          ? '✓'
+          : info.status === 'running'
+            ? '⏳'
+            : info.status === 'error'
+              ? '⚠'
+              : info.status === 'skipped'
+                ? '–'
+                : '○';
+      const text = document.createElement('span');
+      text.textContent = info.detail ? `${title}: ${info.detail}` : title;
+      row.appendChild(icon);
+      row.appendChild(text);
+      els.petAgentSteps.appendChild(row);
+    });
   }
 
-  async function generatePetFromStudioPrompt() {
-    if (!window.PrismPet || state.pet.isGeneratingPet) return;
+  async function generatePetFromStudioPrompt(refinementNote = '') {
+    if (!window.PrismPet || !window.PrismPetAgent || state.pet.isGeneratingPet) return;
     const promptText = els.petAiPromptInput.value.trim();
     const att = state.pet.studioAttachment;
-    if (!promptText && !att) {
+    if (!promptText && !att && !refinementNote) {
       showToast('Enter a character prompt or attach an image/file first');
       els.petAiPromptInput.focus();
       return;
     }
 
     const styleMode = els.petAiStyleSelect?.value || 'pixel';
+    const pictureMode = state.pet.pictureMode || 'transform';
 
     state.pet.isGeneratingPet = true;
     els.petAiGenerateBtn.disabled = true;
@@ -5392,258 +5816,53 @@
         : '✨ AI Pet Agent is designing your character...';
     els.petAiStatus.classList.remove('hidden');
 
+    const stepState = {};
+    renderAgentStepProgress(stepState);
+
     try {
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      let designerSystemPrompt = '';
-      if (styleMode !== 'stylized') {
-        designerSystemPrompt =
-          'You are an AI Character Designer for PrismChat. Create a brand-new, detailed character profile and rich gradient SVG illustration (NOT a cartoony chibi blob!). ' +
-          'Return ONLY one fenced code block labeled `pet-character` containing valid JSON (no extra commentary) with keys: ' +
-          `name (short fitting name), species (short accurate label of what it is), styleMode: "${styleMode}", addFace: false, ` +
-          'primaryColor (hex), secondaryColor (hex), accentColor (hex), eyeStyle: "cute", ' +
-          'accessory ("none" unless user asks for crown/hat/headphones/bow/halo/glasses), personality (1-sentence description), ' +
-          'and svgMarkup: a rich, detailed single-line SVG string using single quotes (\') for all XML attributes (e.g. `<svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 128 128\'>...</svg>`), `<defs>` (`<linearGradient>`/`<radialGradient>`), layered paths, realistic anatomy/proportions, lighting, and shading.';
-      } else {
-        designerSystemPrompt =
-          'You are an AI Pet Character Designer for PrismChat. Return ONLY one fenced code block labeled `pet-character` containing valid JSON (no extra commentary) with keys: ' +
-          'name (short catchy name), species (short label of what the character is), styleMode: "stylized", emoji (optional single emoji), ' +
-          'primaryColor (hex), secondaryColor (hex), accentColor (hex), eyeStyle (cute|happy|visor|starry|sleepy), ' +
-          'accessory (none|hat|headphones|crown|bow|halo|glasses), personality (concise 1-sentence description), voiceStyle (optional short tone), ' +
-          'addFace (boolean, true unless artwork has its own face), faceY (number 16-48, default 33), and ' +
-          'shapes (6 to 24 2D vector primitives in a 0..64 coordinate box: type="circle"|"ellipse"|"rect"|"polygon"|"line", fill/stroke hex, optional lineWidth, optional part="body"|"head"|"leftArm"|"rightArm"|"leftLeg"|"rightLeg"|"accessory"|"detail", and geometry fields). ' +
-          'If an image or text attachment is provided, incorporate its subject, silhouette, vibe, and colors.';
-      }
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
-      let userTask = promptText || 'Create an original animated Pet character inspired by my reference picture.';
-      if (att) {
-        if (att.isImage) {
-          userTask += `\nReference image for inspiration: "${att.name}" (dominant colors: ${att.extractedColors.join(', ')}). Keep the subject recognizable. Match its outline, proportions, colours and distinctive markings. Change only what the prompt requests.`;
-        } else if (att.textContent) {
-          userTask += `\nAttached reference file "${att.name}":\n${att.textContent.slice(0, 1500)}`;
-        }
-      }
+      const result = await window.PrismPetAgent.runPetAgent({
+        prompt: promptText,
+        styleMode,
+        pictureMode,
+        attachment: att,
+        previousSpec: refinementNote ? state.pet.lastAgentSpec : null,
+        refinementNote,
+        runtime: {
+          authMode: state.authMode,
+          selectedModel: state.selectedModel,
+          models: state.models,
+          apiKey: state.apiKey,
+          accessToken: state.accessToken,
+          gcpProjectId: state.gcpProjectId,
+          openaiProvider: state.openaiProvider,
+          openaiBaseUrl: state.openaiBaseUrl,
+          openaiApiKey: state.openaiApiKey,
+          guestLive: state.guestLive,
+          buildGeminiRequest,
+          readSseText,
+          analyzeImageAttachment,
+          OPENAI_PROVIDERS,
+          GEMINI_API_BASE,
+        },
+        onStep: (stepId, status, detail) => {
+          stepState[stepId] = { status, detail };
+          renderAgentStepProgress(stepState);
+        },
+      });
 
-      const fetchProfileSpec = async () => {
-        try {
-          if (state.authMode === 'apikey' || state.authMode === 'google') {
-            const primaryId =
-              state.selectedModel === 'auto' || state.models.find((m) => m.id === state.selectedModel)?.provider === 'openai'
-                ? 'gemini-3.5-flash-lite'
-                : state.selectedModel;
-            const tryIds = primaryId === 'gemini-3.5-flash-lite' ? [primaryId] : [primaryId, 'gemini-3.5-flash-lite'];
-            for (const modelId of tryIds) {
-              const endpoint = `${GEMINI_API_BASE}/models/${encodeURIComponent(modelId)}:generateContent`;
-              const { url, headers } = buildGeminiRequest(endpoint);
-              const parts = [];
-              if (att?.isImage && att.dataBase64 && att.mimeType) {
-                parts.push({ inlineData: { mimeType: att.mimeType, data: att.dataBase64 } });
-              }
-              parts.push({ text: userTask });
-              const resp = await fetch(url, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({
-                  systemInstruction: { parts: [{ text: designerSystemPrompt }] },
-                  contents: [{ role: 'user', parts }],
-                  generationConfig: { temperature: 0.75, maxOutputTokens: 2048 },
-                }),
-              });
-              if (resp.ok) {
-                const data = await resp.json();
-                const outText = (data.candidates?.[0]?.content?.parts || [])
-                  .map((p) => p.text || '')
-                  .join('');
-                return extractPetSpecFromText(outText);
-              }
-            }
-          } else if (state.authMode === 'openai') {
-            const prov = OPENAI_PROVIDERS[state.openaiProvider] || OPENAI_PROVIDERS.openrouter;
-            const baseUrl = (state.openaiBaseUrl || prov.baseUrl).replace(/\/+$/, '');
-            const apiKey = state.openaiApiKey || '';
-            const studioModel =
-              state.models.find((m) => m.id === state.selectedModel && m.provider === 'openai')?.id ||
-              prov.models?.[0]?.id ||
-              'openrouter/free';
-            const oaiAtts =
-              att?.isImage && att.dataBase64 && att.dataBase64.length <= 2 * 1024 * 1024
-                ? [{ name: att.name, mimeType: att.mimeType, dataBase64: att.dataBase64 }]
-                : [];
-
-            const callStudioOpenAi = async (chosenModel) => {
-              const resp = await fetch('/api/openai/chat', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  baseUrl,
-                  apiKey,
-                  model: chosenModel,
-                  messages: [{ role: 'user', text: userTask, attachments: oaiAtts }],
-                  systemPrompt: designerSystemPrompt,
-                  temperature: 0.75,
-                  showThinking: false,
-                }),
-              });
-              if (resp.status === 404) {
-                const directMsgParts = [];
-                if (oaiAtts.length > 0) {
-                  directMsgParts.push({
-                    type: 'image_url',
-                    image_url: { url: `data:${att.mimeType};base64,${att.dataBase64}` },
-                  });
-                }
-                directMsgParts.push({ type: 'text', text: userTask });
-                const dHeaders = { 'Content-Type': 'application/json' };
-                if (apiKey) dHeaders['Authorization'] = `Bearer ${apiKey}`;
-                if (baseUrl.includes('openrouter.ai')) dHeaders['X-Title'] = 'PrismChat';
-                const dResp = await fetch(`${baseUrl}/chat/completions`, {
-                  method: 'POST',
-                  headers: dHeaders,
-                  body: JSON.stringify({
-                    model: chosenModel,
-                    messages: [
-                      { role: 'system', content: designerSystemPrompt },
-                      { role: 'user', content: oaiAtts.length ? directMsgParts : userTask },
-                    ],
-                    temperature: 0.75,
-                    max_tokens: 2048,
-                    stream: false,
-                  }),
-                });
-                if (!dResp.ok) return { err404: dResp.status === 404, text: '' };
-                const dJson = await dResp.json();
-                return { err404: false, text: dJson.choices?.[0]?.message?.content || '' };
-              }
-              if (!resp.ok) return { err404: false, text: '' };
-              const sseOut = await readSseText(resp);
-              return {
-                err404:
-                  sseOut.includes('Provider Error (404)') ||
-                  /unavailable for free|not a valid model|no endpoints found/i.test(sseOut),
-                text: sseOut,
-              };
-            };
-
-            let resObj = await callStudioOpenAi(studioModel);
-            if (resObj.err404 && baseUrl.includes('openrouter.ai') && studioModel !== 'openrouter/free') {
-              resObj = await callStudioOpenAi('openrouter/free');
-            }
-            if (resObj.text) {
-              const spec = extractPetSpecFromText(resObj.text);
-              if (spec) return spec;
-            }
-          } else if (state.authMode === 'antigravity') {
-            if (att?.isImage) return null;
-            const resp = await fetch('/api/antigravity/chat', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                model: state.selectedModel === 'auto' ? 'gemini-4-neon' : state.selectedModel,
-                messages: [{ role: 'user', text: `${userTask}\n[styleMode: ${styleMode}]` }],
-                systemPrompt: designerSystemPrompt,
-              }),
-            });
-            if (resp.ok) {
-              return extractPetSpecFromText(await readSseText(resp));
-            }
-          } else if (state.authMode === 'guest') {
-            const guestAttachments = [];
-            if (att) {
-              guestAttachments.push({
-                name: att.name,
-                mimeType: att.mimeType,
-                ...(att.isImage && att.dataBase64 && att.dataBase64.length <= 2 * 1024 * 1024
-                  ? { dataBase64: att.dataBase64 }
-                  : {}),
-                ...(att.extractedColors ? { colors: att.extractedColors } : {}),
-                ...(att.textContent ? { textExcerpt: att.textContent.slice(0, 1200) } : {}),
-              });
-            }
-            const resp = await fetch('/api/guest/chat', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                showThinking: false,
-                systemPrompt: designerSystemPrompt,
-                messages: [
-                  {
-                    role: 'user',
-                    text: `make a ${styleMode !== 'stylized' ? 'realistic ' : ''}pet: ${userTask}\n[styleMode: ${styleMode}]`,
-                    attachments: guestAttachments,
-                  },
-                ],
-              }),
-            });
-            if (resp.ok) {
-              return extractPetSpecFromText(await readSseText(resp));
-            }
-          }
-        } catch {
-          // Fallback handled below
-        }
-        return null;
-      };
-
-      const offline = state.authMode === 'guest' && !state.guestLive;
-      const [profileResult, aiImgResult] = offline ? [null, null] : await Promise.all([
-        fetchProfileSpec(),
-        generateAiPetImage(promptText, styleMode, att),
-      ]);
-
-      let rawSpec = profileResult;
-      if (!rawSpec) {
-        const stem = att?.name ? att.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() : '';
-        const combined = [promptText, att?.textContent?.slice(0, 300) || '', stem]
-          .filter(Boolean)
-          .join(' ');
-        const fallback = window.PrismPet.parsePetFromPrompt(
-          combined.toLowerCase().includes('pet') ? combined : `make a ${combined || 'custom'} pet`
-        );
-        if (att?.isImage && att.extractedColors?.length === 3 && !/\b(red|blue|pink|purple|green|orange|yellow|gold)\b/i.test(promptText)) {
-          fallback.primaryColor = att.extractedColors[0];
-          fallback.secondaryColor = att.extractedColors[1];
-          fallback.accentColor = att.extractedColors[2];
-        }
-        if (att?.isImage && !promptText && !profileResult) {
-          fallback.species = 'photo companion';
-          fallback.name = stem.slice(0, 24) || 'Companion';
-        }
-        if (att) {
-          fallback.personality = `${fallback.personality} Inspired by ${att.name}.`.slice(0, 240);
-        }
-        rawSpec = fallback;
-      }
-
-      const finalSpec = window.PrismPet.normalizePetSpec(rawSpec);
-      finalSpec.styleMode = styleMode;
-      finalSpec.spriteDataUrl = '';
-      let statusSuffix = att?.isImage ? ' inspired by your reference image!' : '!';
-
-      if (aiImgResult?.spriteDataUrl) {
-        finalSpec.spriteDataUrl = aiImgResult.spriteDataUrl;
-        finalSpec.svgMarkup = '';
-        finalSpec.addFace = false;
-        if (aiImgResult.extractedColors?.length === 3 && !profileResult?.primaryColor) {
-          finalSpec.primaryColor = aiImgResult.extractedColors[0];
-          finalSpec.secondaryColor = aiImgResult.extractedColors[1];
-          finalSpec.accentColor = aiImgResult.extractedColors[2];
-        }
-        statusSuffix = ` with ${aiImgResult.modelUsed}.`;
-      } else if (att?.spriteDataUrl && !(state.authMode === 'openai' && profileResult && (finalSpec.svgMarkup || finalSpec.shapes.length))) {
-        finalSpec.spriteDataUrl = att.spriteDataUrl;
-        finalSpec.svgMarkup = '';
-        finalSpec.shapes = [];
-        finalSpec.addFace = false;
-        statusSuffix = ' from your photo using local animation.';
-      } else if (!profileResult) {
-        statusSuffix = ' using the built-in character artist.';
-      }
-
-      if (window.PrismPet.preloadPetSprite) {
-        await window.PrismPet.preloadPetSprite(finalSpec);
-      }
-
+      const finalSpec = result.spec;
+      state.pet.lastAgentSpec = finalSpec;
       applySpecToStudio(finalSpec);
-      els.petAiStatus.textContent = `Created ${finalSpec.name} (${finalSpec.species})${statusSuffix}`;
+
+      if (els.petRefineRow) {
+        els.petRefineRow.classList.remove('hidden');
+      }
+      if (refinementNote && els.petRefineInput) {
+        els.petRefineInput.value = '';
+      }
+      els.petAiStatus.textContent = `Created ${finalSpec.name} (${finalSpec.species}) via ${result.sourceLabel}.`;
     } catch {
       els.petAiStatus.textContent = 'Generation failed. Your reference is still here. Try again.';
     } finally {
@@ -5680,11 +5899,22 @@
   function updatePetStudioPreview() {
     if (!window.PrismPet || !els.petPreviewGif) return;
     const spec = getStudioPetSpec();
-    const gifs = window.PrismPet.generatePetGifs(spec);
     const anim = state.pet.studioAnim || 'idle';
+    const previewBox = els.petPreviewGif.closest('.pet-preview-box');
+
+    if (anim === 'sheet' && window.PrismPet.buildCodexSpriteSheet) {
+      const atlas = window.PrismPet.buildCodexSpriteSheet(spec, { encodeDataUrl: true });
+      if (previewBox) previewBox.classList.add('sheet-mode');
+      els.petPreviewGif.alt = `${spec.name} V2 Sprite Sheet (${atlas.qa.width}×${atlas.qa.height})`;
+      els.petPreviewGif.src = atlas.dataUrl;
+      return;
+    }
+
+    if (previewBox) previewBox.classList.remove('sheet-mode');
+    const gifs = window.PrismPet.generatePetGifs(spec);
     const gifUrl = gifs[anim] || gifs.idle;
     els.petPreviewGif.alt = `${spec.name}, ${spec.species}, ${anim} preview`;
-    els.petPreviewGif.src = matchMedia('(prefers-reduced-motion: reduce)').matches ? gifs.still : gifUrl;
+    els.petPreviewGif.src = gifUrl;
     if (els.petDownloadGifBtn) {
       els.petDownloadGifBtn.href = gifUrl;
       els.petDownloadGifBtn.download = `${spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${anim}.gif`;
@@ -5723,10 +5953,14 @@
   function resetPetStudio() {
     state.pet.uploadedGifUrl = '';
     state.pet.studioGenerated = null;
+    state.pet.lastAgentSpec = null;
     state.pet.studioAttachment = null;
     els.petGifUpload.value = '';
     els.petAiPromptInput.value = '';
     els.petAiStatus.classList.add('hidden');
+    if (els.petAgentSteps) els.petAgentSteps.classList.add('hidden');
+    if (els.petRefineRow) els.petRefineRow.classList.add('hidden');
+    if (els.petRefineInput) els.petRefineInput.value = '';
     renderPetStudioAttachmentPreview();
   }
 

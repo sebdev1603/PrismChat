@@ -9,7 +9,40 @@
 
   const SIZE = 128;
   const FRAME_COUNT = 10;
-  const ANIM_STATES = ['idle', 'walk', 'talk', 'think', 'happy'];
+  const ANIM_STATES = ['idle', 'runRight', 'runLeft', 'wave', 'jump', 'waiting', 'running', 'review', 'failed'];
+  const LEGACY_STATE_ALIASES = {
+    walk: 'runRight',
+    talk: 'running',
+    think: 'waiting',
+    happy: 'jump',
+  };
+  const CODEX_V2_SPEC = {
+    cellWidth: 192,
+    cellHeight: 208,
+    cols: 8,
+    rows: 11,
+    width: 1536,
+    height: 2288,
+  };
+  const CODEX_V2_ROWS = [
+    { row: 0, state: 'idle', frames: 6 },
+    { row: 1, state: 'runRight', frames: 8 },
+    { row: 2, state: 'runLeft', frames: 8 },
+    { row: 3, state: 'wave', frames: 4 },
+    { row: 4, state: 'jump', frames: 5 },
+    { row: 5, state: 'failed', frames: 8 },
+    { row: 6, state: 'waiting', frames: 6 },
+    { row: 7, state: 'running', frames: 6 },
+    { row: 8, state: 'review', frames: 6 },
+    { row: 9, state: 'look1', frames: 8 },
+    { row: 10, state: 'look2', frames: 8 },
+  ];
+
+  function resolveAnimState(name) {
+    const raw = String(name || 'idle');
+    if (ANIM_STATES.includes(raw)) return raw;
+    return LEGACY_STATE_ALIASES[raw] || 'idle';
+  }
 
   const VALID_SPECIES = ['cat', 'robot', 'slime', 'owl', 'fox', 'ghost', 'alien', 'dragon'];
   const VALID_EYES = ['cute', 'happy', 'visor', 'starry', 'sleepy'];
@@ -156,14 +189,15 @@
   function sanitizeSvgMarkup(rawSvg) {
     if (typeof rawSvg !== 'string') return '';
     const trimmed = rawSvg.trim();
-    if (!trimmed || !/<svg[\s>]/i.test(trimmed) || trimmed.length > 16000) return '';
+    if (!trimmed || !/<svg[\s>]/i.test(trimmed) || trimmed.length > 40000) return '';
     let clean = trimmed
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
       .replace(/<iframe[\s\S]*?(?:\/>|<\/iframe>)/gi, '')
       .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
       .replace(/javascript\s*:/gi, '')
-      .replace(/(?:xlink:)?href\s*=\s*(?:"https?:\/\/[^"]*"|'https?:\/\/[^']*')/gi, '');
+      .replace(/(?:xlink:)?href\s*=\s*(?:"https?:\/\/[^"]*"|'https?:\/\/[^']*')/gi, '')
+      .replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
     if (!/<svg[\s>]/i.test(clean) || !/<\/svg>/i.test(clean)) return '';
     clean = clean.replace(/<svg\b([^>]*)>/i, (_, attrs) => {
       let nextAttrs = attrs || '';
@@ -204,7 +238,7 @@
     const spriteDataUrl =
       typeof raw.spriteDataUrl === 'string' &&
       raw.spriteDataUrl.startsWith('data:image/') &&
-      raw.spriteDataUrl.length <= 95000
+      raw.spriteDataUrl.length <= 350000
         ? raw.spriteDataUrl
         : '';
     const svgMarkup = sanitizeSvgMarkup(raw.svgMarkup || '');
@@ -295,6 +329,64 @@
     return '';
   }
 
+  function extractArticulatedLayers(svgMarkup) {
+    if (!svgMarkup || !/data-part\s*=\s*["']/i.test(svgMarkup)) return null;
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(svgMarkup, 'image/svg+xml');
+      const root = doc.documentElement;
+      if (!root || root.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) {
+        return null;
+      }
+      const partGroups = Array.from(root.children).filter(
+        (el) => el.nodeType === 1 && el.getAttribute('data-part')
+      );
+      if (partGroups.length < 2) return null;
+
+      const viewBox = root.getAttribute('viewBox') || '0 0 128 128';
+      const defsNodes = Array.from(root.children).filter(
+        (el) => el.nodeType === 1 && el.nodeName.toLowerCase() === 'defs'
+      );
+      const defsMarkup = defsNodes.map((d) => new XMLSerializer().serializeToString(d)).join('');
+
+      const buckets = { back: [], legs: [], body: [], head: [] };
+      const serializer = new XMLSerializer();
+      Array.from(root.children).forEach((el) => {
+        if (el.nodeType !== 1 || el.nodeName.toLowerCase() === 'defs') return;
+        const part = (el.getAttribute('data-part') || 'body').toLowerCase();
+        const xml = serializer.serializeToString(el);
+        if (part === 'tail' || part === 'wings') buckets.back.push(xml);
+        else if (part === 'legs') buckets.legs.push(xml);
+        else if (part === 'head' || part === 'eyes' || part === 'accessory') buckets.head.push(xml);
+        else buckets.body.push(xml);
+      });
+
+      const layerUrls = {};
+      Object.entries(buckets).forEach(([k, items]) => {
+        if (items.length > 0) {
+          const layerSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">${defsMarkup}${items.join('')}</svg>`;
+          layerUrls[k] = svgToDataUrl(layerSvg);
+        }
+      });
+      return Object.keys(layerUrls).length >= 2 ? layerUrls : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function loadImageUrl(url) {
+    return new Promise((resolve) => {
+      if (!url) {
+        resolve(null);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+  }
+
   function preloadPetSprite(spec) {
     const url = resolveSpriteSource(spec);
     if (!url || spriteImageCache.has(url)) {
@@ -302,7 +394,7 @@
     }
     return new Promise((resolve) => {
       const img = new Image();
-      img.onload = () => {
+      img.onload = async () => {
         try {
           const probe = document.createElement('canvas');
           probe.width = 16;
@@ -314,6 +406,21 @@
           img._hasTransparentBg = cornerOffsets.some((off) => d[off + 3] < 220);
         } catch {
           img._hasTransparentBg = true;
+        }
+        if (spec.svgMarkup && !spec.spriteDataUrl) {
+          const layerUrls = extractArticulatedLayers(spec.svgMarkup);
+          if (layerUrls) {
+            const loaded = {};
+            await Promise.all(
+              Object.entries(layerUrls).map(async ([k, u]) => {
+                const lImg = await loadImageUrl(u);
+                if (lImg) loaded[k] = lImg;
+              })
+            );
+            if (Object.keys(loaded).length >= 2) {
+              img._layers = loaded;
+            }
+          }
         }
         spriteImageCache.set(url, img);
         resolve();
@@ -559,9 +666,25 @@
   }
 
   // -------------------- Procedural 128x128 Character Renderer --------------------
-  function renderPetFrame(ctx, spec, animState, frameIdx, totalFrames) {
+  function renderPetFrame(ctx, spec, rawAnimState, frameIdx, totalFrames, lookDirIdx = null) {
     ctx.clearRect(0, 0, SIZE, SIZE);
-    const t = (frameIdx / totalFrames) * Math.PI * 2;
+    const animState = resolveAnimState(rawAnimState);
+    const legacyState =
+      animState === 'runRight' || animState === 'runLeft'
+        ? 'walk'
+        : animState === 'running'
+          ? 'talk'
+          : animState === 'waiting'
+            ? 'think'
+            : animState === 'jump' || animState === 'wave' || animState === 'review'
+              ? 'happy'
+              : animState;
+    const isLook = Number.isInteger(lookDirIdx) && lookDirIdx >= 0 && lookDirIdx < 16;
+    const lookAngle = isLook ? (lookDirIdx / 16) * Math.PI * 2 - Math.PI / 2 : 0;
+    const lookX = isLook ? Math.cos(lookAngle) * 3.2 : 0;
+    const lookY = isLook ? Math.sin(lookAngle) * 2.2 : 0;
+
+    const t = (frameIdx / Math.max(1, totalFrames)) * Math.PI * 2;
     const SCALE = SIZE / 64;
     const isAccurate = spec.styleMode !== 'stylized';
     const spriteKey = resolveSpriteSource(spec);
@@ -572,54 +695,81 @@
     let scaleX = 1;
     let scaleY = 1;
     let tilt = 0;
+    let mirrorX = animState === 'runLeft';
 
-    if (isAccurate) {
+    if (isLook) {
+      shiftX = lookX * 0.6;
+      bobY = lookY * 0.45;
+      tilt = lookX * 0.02;
+    } else if (isAccurate) {
       if (animState === 'idle') {
         bobY = Math.sin(t) * 1.4;
         scaleY = 1 + Math.sin(t) * 0.015;
         scaleX = 1 - Math.sin(t) * 0.01;
-      } else if (animState === 'walk') {
-        bobY = -Math.abs(Math.sin(t * 2)) * 3.6;
+      } else if (animState === 'runRight' || animState === 'runLeft') {
+        bobY = -Math.abs(Math.sin(t * 2)) * 3.8;
         shiftX = Math.sin(t) * 3.0;
-        tilt = Math.sin(t * 2) * 0.045;
-      } else if (animState === 'talk') {
-        bobY = -Math.abs(Math.sin(t * 2)) * 1.2;
-        scaleY = 1 + Math.sin(t * 2) * 0.02;
-      } else if (animState === 'think') {
-        bobY = Math.sin(t) * 0.8;
+        tilt = Math.sin(t * 2) * 0.055;
+      } else if (animState === 'wave') {
+        bobY = -Math.abs(Math.sin(t)) * 1.8;
+        tilt = Math.sin(t * 2) * 0.08;
+      } else if (animState === 'jump') {
+        bobY = -Math.abs(Math.sin(t)) * 8.5;
+        scaleX = 1 - Math.sin(t * 2) * 0.04;
+        scaleY = 1 + Math.sin(t * 2) * 0.05;
+      } else if (animState === 'failed') {
+        bobY = 2.2 + Math.sin(t) * 0.6;
+        shiftX = Math.sin(t * 3) * 1.8;
+        tilt = -0.06 + Math.sin(t * 2) * 0.03;
+      } else if (animState === 'waiting') {
+        bobY = Math.sin(t) * 0.9;
         tilt = -0.04 + Math.sin(t) * 0.015;
-      } else if (animState === 'happy') {
-        bobY = -Math.abs(Math.sin(t * 2)) * 4.8;
-        scaleX = 1 + Math.sin(t * 2) * 0.03;
-        scaleY = 1 - Math.sin(t * 2) * 0.025;
+      } else if (animState === 'running') {
+        bobY = -Math.abs(Math.sin(t * 2)) * 1.8;
+        scaleY = 1 + Math.sin(t * 2) * 0.025;
+      } else if (animState === 'review') {
+        bobY = -Math.abs(Math.sin(t * 2)) * 3.4;
+        scaleX = 1 + Math.sin(t * 2) * 0.025;
+        scaleY = 1 - Math.sin(t * 2) * 0.02;
       }
     } else {
       if (animState === 'idle') {
         bobY = Math.sin(t) * 1.4;
         scaleX = 1 + Math.sin(t) * 0.03;
         scaleY = 1 - Math.sin(t) * 0.03;
-      } else if (animState === 'walk') {
-        bobY = -Math.abs(Math.sin(t * 2)) * 4.2;
-        shiftX = Math.sin(t) * 2.2;
-        tilt = Math.sin(t) * 0.09;
+      } else if (animState === 'runRight' || animState === 'runLeft') {
+        bobY = -Math.abs(Math.sin(t * 2)) * 4.4;
+        shiftX = Math.sin(t) * 2.4;
+        tilt = Math.sin(t) * 0.1;
         scaleY = 1 + Math.cos(t * 2) * 0.05;
         scaleX = 1 - Math.cos(t * 2) * 0.04;
-      } else if (animState === 'talk') {
+      } else if (animState === 'wave') {
+        bobY = -Math.abs(Math.sin(t)) * 2.0;
+        tilt = Math.sin(t * 2) * 0.11;
+      } else if (animState === 'jump') {
+        bobY = -Math.abs(Math.sin(t)) * 9.5;
+        scaleX = 1 - Math.sin(t * 2) * 0.06;
+        scaleY = 1 + Math.sin(t * 2) * 0.07;
+      } else if (animState === 'failed') {
+        bobY = 2.6 + Math.sin(t) * 0.6;
+        shiftX = Math.sin(t * 3) * 2.1;
+        tilt = -0.08 + Math.sin(t * 2) * 0.04;
+      } else if (animState === 'waiting') {
+        bobY = Math.sin(t) * 1.1;
+        tilt = -0.07 + Math.sin(t) * 0.03;
+      } else if (animState === 'running') {
         bobY = -Math.abs(Math.sin(t * 2)) * 2.2;
         tilt = Math.sin(t) * 0.04;
         scaleY = 1 + Math.sin(t * 2) * 0.04;
-      } else if (animState === 'think') {
-        bobY = Math.sin(t) * 1.1;
-        tilt = -0.07 + Math.sin(t) * 0.03;
-      } else if (animState === 'happy') {
-        bobY = -Math.abs(Math.sin(t * 2)) * 6.0;
-        scaleX = 1 + Math.sin(t * 2) * 0.07;
-        scaleY = 1 - Math.sin(t * 2) * 0.06;
+      } else if (animState === 'review') {
+        bobY = -Math.abs(Math.sin(t * 2)) * 4.8;
+        scaleX = 1 + Math.sin(t * 2) * 0.06;
+        scaleY = 1 - Math.sin(t * 2) * 0.05;
       }
     }
 
     // Ground shadow
-    const shadowScale = Math.max(0.65, 1 + (bobY / (isAccurate ? 2.5 : 1)) * 0.035);
+    const shadowScale = Math.max(0.55, 1 + (bobY / (isAccurate ? 2.5 : 1)) * 0.035);
     ctx.fillStyle = isAccurate ? 'rgba(0, 0, 0, 0.20)' : 'rgba(0, 0, 0, 0.24)';
     ctx.beginPath();
     ctx.ellipse(
@@ -633,14 +783,15 @@
     );
     ctx.fill();
 
-    // Dust puffs when walking (cartoon/stylized only)
-    if (animState === 'walk' && !isAccurate) {
+    // Dust puffs when running (cartoon/stylized only)
+    if ((animState === 'runRight' || animState === 'runLeft') && !isAccurate) {
       const dustAlpha = (1 - ((frameIdx % 4) / 4)) * 0.5;
       ctx.fillStyle = `rgba(220, 230, 255, ${dustAlpha.toFixed(2)})`;
-      const dustX = (16 - (frameIdx % 4) * 2.5) * SCALE;
+      const dustBase = animState === 'runLeft' ? 48 + (frameIdx % 4) * 2.5 : 16 - (frameIdx % 4) * 2.5;
+      const dustDir = animState === 'runLeft' ? 4 : -4;
       ctx.beginPath();
-      ctx.arc(dustX, 55 * SCALE, 2.4 * SCALE, 0, Math.PI * 2);
-      ctx.arc(dustX - 4 * SCALE, 56 * SCALE, 1.6 * SCALE, 0, Math.PI * 2);
+      ctx.arc(dustBase * SCALE, 55 * SCALE, 2.4 * SCALE, 0, Math.PI * 2);
+      ctx.arc((dustBase + dustDir) * SCALE, 56 * SCALE, 1.6 * SCALE, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -648,13 +799,22 @@
     const ty = 38 * SCALE + (isAccurate ? bobY : bobY * SCALE);
 
     ctx.save();
+    if (mirrorX) {
+      ctx.translate(SIZE, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.translate(tx, ty);
     ctx.rotate(tilt);
     ctx.scale(scaleX, scaleY);
     ctx.translate(-32 * SCALE, -38 * SCALE);
 
     if (hasSprite) {
-      drawSpriteBody(ctx, spriteImageCache.get(spriteKey), spec);
+      const spriteImg = spriteImageCache.get(spriteKey);
+      if (spriteImg._layers) {
+        drawArticulatedSpriteLayers(ctx, spriteImg._layers, spec, animState, t, lookX, lookY);
+      } else {
+        drawSpriteBody(ctx, spriteImg, spec);
+      }
       if (spec.accessory && spec.accessory !== 'none') {
         ctx.save();
         ctx.scale(SCALE, SCALE);
@@ -665,21 +825,21 @@
       ctx.save();
       ctx.scale(SCALE, SCALE);
       if (spec.shapes && spec.shapes.length > 0) {
-        drawFreeformShapes(ctx, spec, animState, t);
+        drawFreeformShapes(ctx, spec, legacyState, t);
         if (spec.addFace !== false) {
-          drawEyesAndMouth(ctx, spec, animState, frameIdx, t);
+          drawEyesAndMouth(ctx, spec, legacyState, frameIdx, t, lookX, lookY);
         }
         drawAccessory(ctx, spec, t);
       } else if (spec.emoji) {
-        drawEmojiBody(ctx, spec, animState, t);
+        drawEmojiBody(ctx, spec, legacyState, t);
         drawAccessory(ctx, spec, t);
       } else if (VALID_SPECIES.includes(spec.species)) {
-        drawSpeciesBody(ctx, spec, animState, frameIdx, t);
-        drawEyesAndMouth(ctx, spec, animState, frameIdx, t);
+        drawSpeciesBody(ctx, spec, legacyState, frameIdx, t);
+        drawEyesAndMouth(ctx, spec, legacyState, frameIdx, t, lookX, lookY);
         drawAccessory(ctx, spec, t);
       } else {
-        drawCustomMascotBody(ctx, spec, animState, t);
-        drawEyesAndMouth(ctx, spec, animState, frameIdx, t);
+        drawCustomMascotBody(ctx, spec, legacyState, t);
+        drawEyesAndMouth(ctx, spec, legacyState, frameIdx, t, lookX, lookY);
         drawAccessory(ctx, spec, t);
       }
       ctx.restore();
@@ -688,7 +848,56 @@
     ctx.restore();
 
     // Floating overlays
-    drawStateEffects(ctx, spec, animState, frameIdx, t);
+    if (!isLook) {
+      drawStateEffects(ctx, spec, animState, frameIdx, t);
+    }
+  }
+
+  function drawArticulatedSpriteLayers(ctx, layers, spec, animState, t, lookX = 0, lookY = 0) {
+    const drawLayer = (img, dx = 0, dy = 0, rot = 0) => {
+      if (!img) return;
+      ctx.save();
+      ctx.translate(64 + dx, 64 + dy);
+      if (rot) ctx.rotate(rot);
+      ctx.translate(-64, -64);
+      drawSpriteBody(ctx, img, spec);
+      ctx.restore();
+    };
+
+    const isRun = animState === 'runRight' || animState === 'runLeft';
+    const backWag =
+      animState === 'jump' || animState === 'review'
+        ? Math.sin(t * 2) * 0.16
+        : animState === 'failed'
+          ? -0.08
+          : Math.sin(t) * 0.06;
+    const legLift = isRun ? Math.sin(t * 2) * 3.8 : animState === 'jump' ? -3 : 0;
+    const headNod =
+      lookY !== 0
+        ? lookY * 0.7
+        : animState === 'running'
+          ? Math.sin(t * 2) * 2.2
+          : animState === 'waiting'
+            ? 1.2
+            : animState === 'failed'
+              ? 2.4
+              : 0;
+    const headShiftX = lookX !== 0 ? lookX * 0.9 : 0;
+    const headTilt =
+      animState === 'waiting'
+        ? -0.07
+        : animState === 'wave'
+          ? Math.sin(t * 2) * 0.08
+          : animState === 'review' || animState === 'jump'
+            ? Math.sin(t * 2) * 0.05
+            : animState === 'failed'
+              ? -0.06
+              : 0;
+
+    drawLayer(layers.back, 0, Math.sin(t) * 0.8, backWag);
+    drawLayer(layers.legs, isRun ? Math.cos(t * 2) * 1.8 : 0, Math.min(0, legLift), 0);
+    drawLayer(layers.body, 0, Math.sin(t) * 0.6, 0);
+    drawLayer(layers.head, headShiftX, headNod, headTilt);
   }
 
   function drawSpriteBody(ctx, img, spec) {
@@ -1002,12 +1211,12 @@
     ctx.fill();
   }
 
-  function drawEyesAndMouth(ctx, spec, animState, frameIdx, t) {
+  function drawEyesAndMouth(ctx, spec, animState, frameIdx, t, lookX = 0, lookY = 0) {
     const isBlink = animState === 'idle' && frameIdx === 6;
     const isRobot = spec.species === 'robot';
     const eyeY = spec.shapes?.length ? spec.faceY : (isRobot ? 31 : 32);
-    const eyeLookY = animState === 'think' ? -1.5 : 0;
-    const eyeLookX = animState === 'think' ? 1.5 : animState === 'walk' ? 1 : 0;
+    const eyeLookY = lookY !== 0 ? lookY * 0.6 : animState === 'think' ? -1.5 : 0;
+    const eyeLookX = lookX !== 0 ? lookX * 0.65 : animState === 'think' ? 1.5 : animState === 'walk' ? 1 : 0;
 
     // Cheeks
     if (!isRobot) {
@@ -1205,57 +1414,57 @@
     const SCALE = SIZE / 64;
     ctx.save();
     ctx.scale(SCALE, SCALE);
-    if (spec.styleMode !== 'stylized') {
-      if (animState === 'think') {
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
-        roundRect(ctx, 41, 4, 19, 8.5, 4.2);
-        ctx.fill();
-        for (let i = 0; i < 3; i++) {
-          const activeDot = frameIdx % 3 === i;
-          ctx.fillStyle = activeDot ? '#ffffff' : 'rgba(255, 255, 255, 0.42)';
-          ctx.beginPath();
-          ctx.arc(46 + i * 4.5, 8.2, activeDot ? 1.4 : 1.0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      } else if (animState === 'talk') {
-        ctx.fillStyle = spec.accentColor;
-        for (let i = 0; i < 3; i++) {
-          const h = 2.6 + Math.abs(Math.sin(t * 2 + i * 1.1)) * 4.5;
-          roundRect(ctx, 48 + i * 3.5, 13 - h, 2.2, h, 1);
-          ctx.fill();
-        }
-      } else if (animState === 'happy') {
-        const pulse = 0.55 + 0.35 * Math.sin(t * 2);
-        ctx.fillStyle = `rgba(253, 224, 71, ${pulse.toFixed(2)})`;
+    if (animState === 'waiting') {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      roundRect(ctx, 41, 4, 19, 8.5, 4.2);
+      ctx.fill();
+      for (let i = 0; i < 3; i++) {
+        const activeDot = frameIdx % 3 === i;
+        ctx.fillStyle = activeDot ? '#ffffff' : 'rgba(255, 255, 255, 0.42)';
         ctx.beginPath();
-        ctx.arc(10, 12 + Math.sin(t * 2) * 1.5, 1.8, 0, Math.PI * 2);
-        ctx.arc(54, 14 - Math.sin(t * 2) * 1.5, 1.6, 0, Math.PI * 2);
-        ctx.arc(49, 8 + Math.cos(t * 2) * 1.2, 1.2, 0, Math.PI * 2);
+        ctx.arc(46 + i * 4.5, 8.2, activeDot ? 1.4 : 1.0, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.restore();
-      return;
-    }
-
-    if (animState === 'think') {
-      const floatUp = (frameIdx % 8) * 0.7;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-      ctx.beginPath();
-      ctx.arc(48, 18 - floatUp * 0.3, 2.2, 0, Math.PI * 2);
-      ctx.arc(53, 12 - floatUp * 0.5, 3.3, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (animState === 'talk') {
-      const noteY = 16 - (frameIdx % 4) * 1.8;
+    } else if (animState === 'running') {
       ctx.fillStyle = spec.accentColor;
+      for (let i = 0; i < 3; i++) {
+        const h = 2.6 + Math.abs(Math.sin(t * 2 + i * 1.1)) * 4.5;
+        roundRect(ctx, 48 + i * 3.5, 13 - h, 2.2, h, 1);
+        ctx.fill();
+      }
+    } else if (animState === 'review') {
+      ctx.fillStyle = '#22c55e';
       ctx.beginPath();
-      ctx.arc(52, noteY, 2.3, 0, Math.PI * 2);
+      ctx.arc(51, 11, 5.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillRect(53.5, noteY - 6, 1.8, 6);
-    } else if (animState === 'happy') {
-      const sparkleY = 12 + Math.sin(t * 2) * 2.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(48.3, 11.2);
+      ctx.lineTo(50.3, 13.2);
+      ctx.lineTo(54, 9);
+      ctx.stroke();
+    } else if (animState === 'failed') {
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(51, 11, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(48.8, 8.8);
+      ctx.lineTo(53.2, 13.2);
+      ctx.moveTo(53.2, 8.8);
+      ctx.lineTo(48.8, 13.2);
+      ctx.stroke();
+    } else if (animState === 'jump' || animState === 'wave') {
+      const sparkleY = 12 + Math.sin(t * 2) * 2.2;
       ctx.fillStyle = '#facc15';
-      drawStar(ctx, 12, sparkleY, 4);
-      drawStar(ctx, 52, sparkleY + 2, 3.5);
+      drawStar(ctx, 12, sparkleY, 3.6);
+      drawStar(ctx, 52, sparkleY + 2, 3.2);
     }
     ctx.restore();
   }
@@ -1484,13 +1693,139 @@
     out.push(0x00); // Block Terminator
   }
 
+  function pixelSnapDataUrl(dataUrl, gridSize = 36) {
+    return new Promise((resolve) => {
+      if (!dataUrl) {
+        resolve('');
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const small = document.createElement('canvas');
+          small.width = gridSize;
+          small.height = gridSize;
+          const sCtx = small.getContext('2d', { willReadFrequently: true });
+          sCtx.imageSmoothingEnabled = false;
+          sCtx.drawImage(img, 0, 0, gridSize, gridSize);
+          const sData = sCtx.getImageData(0, 0, gridSize, gridSize);
+          for (let i = 0; i < sData.data.length; i += 4) {
+            sData.data[i + 3] = sData.data[i + 3] >= 128 ? 255 : 0;
+          }
+          sCtx.putImageData(sData, 0, 0);
+
+          const out = document.createElement('canvas');
+          out.width = SIZE;
+          out.height = SIZE;
+          const oCtx = out.getContext('2d');
+          oCtx.imageSmoothingEnabled = false;
+          oCtx.drawImage(small, 0, 0, SIZE, SIZE);
+          resolve(out.toDataURL('image/png'));
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
+  function buildCodexSpriteSheet(rawSpec, { encodeDataUrl = false } = {}) {
+    const spec = normalizePetSpec(rawSpec);
+    const { cellWidth, cellHeight, cols, rows, width, height } = CODEX_V2_SPEC;
+    const sheet = document.createElement('canvas');
+    sheet.width = width;
+    sheet.height = height;
+    const sCtx = sheet.getContext('2d');
+    const frameCtx = ensureCanvas();
+    const drawScale = 1.25;
+    const drawSize = SIZE * drawScale; // 160x160 centered inside 192x208 cell
+    const padX = Math.floor((cellWidth - drawSize) / 2);
+    const padY = Math.floor((cellHeight - drawSize) / 2) + 8;
+
+    let activeCells = 0;
+    let nonEmptyActive = 0;
+    let unusedCells = 0;
+
+    CODEX_V2_ROWS.forEach((rowDef) => {
+      for (let col = 0; col < cols; col++) {
+        if (col >= rowDef.frames) {
+          unusedCells++;
+          continue;
+        }
+        activeCells++;
+        if (rowDef.state === 'look1') {
+          renderPetFrame(frameCtx, spec, 'idle', 0, FRAME_COUNT, col);
+        } else if (rowDef.state === 'look2') {
+          renderPetFrame(frameCtx, spec, 'idle', 0, FRAME_COUNT, 8 + col);
+        } else {
+          renderPetFrame(frameCtx, spec, rowDef.state, col, rowDef.frames);
+        }
+        const cellData = frameCtx.getImageData(0, 0, SIZE, SIZE).data;
+        let hasPixel = false;
+        for (let i = 3; i < cellData.length; i += 4) {
+          if (cellData[i] >= 32) {
+            hasPixel = true;
+            break;
+          }
+        }
+        if (hasPixel) nonEmptyActive++;
+
+        sCtx.imageSmoothingEnabled = spec.styleMode !== 'pixel';
+        sCtx.drawImage(scratchCanvas, col * cellWidth + padX, rowDef.row * cellHeight + padY, drawSize, drawSize);
+      }
+    });
+
+    const slug = spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom-pet';
+    const manifest = {
+      id: slug,
+      displayName: spec.name,
+      description: spec.personality,
+      spriteVersionNumber: 2,
+      spritesheetPath: 'spritesheet.png',
+    };
+
+    return {
+      canvas: sheet,
+      dataUrl: encodeDataUrl ? sheet.toDataURL('image/png') : '',
+      manifest,
+      qa: {
+        width,
+        height,
+        rows,
+        cols,
+        activeCells,
+        nonEmptyActive,
+        unusedCells,
+        passed: nonEmptyActive === activeCells && width === 1536 && height === 2288,
+      },
+    };
+  }
+
+  const lookFrameCache = new Map();
+  function renderLookFrameDataUrl(rawSpec, dirIdx) {
+    const spec = normalizePetSpec(rawSpec);
+    const source = resolveSpriteSource(spec);
+    const clampedDir = ((dirIdx % 16) + 16) % 16;
+    const key = `${specSignature(spec)}|${spriteImageCache.has(source) ? 'loaded' : 'raw'}|look:${clampedDir}`;
+    if (lookFrameCache.has(key)) return lookFrameCache.get(key);
+    const ctx = ensureCanvas();
+    renderPetFrame(ctx, spec, 'idle', 0, FRAME_COUNT, clampedDir);
+    const url = scratchCanvas.toDataURL('image/png');
+    if (lookFrameCache.size >= 128) lookFrameCache.delete(lookFrameCache.keys().next().value);
+    lookFrameCache.set(key, url);
+    return url;
+  }
+
   function generatePetGifs(rawSpec) {
     const spec = normalizePetSpec(rawSpec);
     const source = resolveSpriteSource(spec);
     const key = specSignature(spec) + (spriteImageCache.has(source) ? '|loaded' : '');
     if (gifCache.has(key)) return gifCache.get(key);
     const result = {};
-    for (const motion of [...ANIM_STATES, 'still']) {
+    const allKeys = [...ANIM_STATES, ...Object.keys(LEGACY_STATE_ALIASES), 'still'];
+    for (const motion of allKeys) {
+      const canonical = resolveAnimState(motion);
       Object.defineProperty(result, motion, { configurable: true, get() {
         const ctx = ensureCanvas();
         let url = spec.customGifUrl;
@@ -1498,12 +1833,17 @@
           renderPetFrame(ctx, spec, 'idle', 0, FRAME_COUNT);
           url = scratchCanvas.toDataURL();
         } else if (!url) {
+          const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+          const rowInfo = CODEX_V2_ROWS.find((r) => r.state === canonical);
+          const count = isMobile ? 6 : (rowInfo ? Math.max(FRAME_COUNT, rowInfo.frames) : FRAME_COUNT);
           const frames = [];
-          for (let f = 0; f < FRAME_COUNT; f++) {
-            renderPetFrame(ctx, spec, motion, f, FRAME_COUNT);
+          for (let f = 0; f < count; f++) {
+            renderPetFrame(ctx, spec, canonical, f, count);
             frames.push(ctx.getImageData(0, 0, SIZE, SIZE));
           }
-          url = encodeAnimatedGif(frames, SIZE, SIZE, ['walk', 'happy'].includes(motion) ? 9 : 11);
+          const fast = ['runRight', 'runLeft', 'jump', 'running', 'review'].includes(canonical);
+          const delayCs = isMobile ? (fast ? 11 : 14) : (fast ? 9 : 11);
+          url = encodeAnimatedGif(frames, SIZE, SIZE, delayCs);
         }
         Object.defineProperty(result, motion, { value: url });
         return url;
@@ -1516,17 +1856,23 @@
 
   window.PrismPet = {
     ANIM_STATES,
+    CODEX_V2_SPEC,
+    CODEX_V2_ROWS,
     VALID_SPECIES,
     VALID_EYES,
     VALID_ACCESSORIES,
     VALID_STYLE_MODES,
     PREMADE_PETS,
+    resolveAnimState,
     normalizePetSpec,
     exportPetSpec,
     importPetSpec,
     sanitizeSvgMarkup,
     parsePetFromPrompt,
     preloadPetSprite,
+    pixelSnapDataUrl,
+    buildCodexSpriteSheet,
+    renderLookFrameDataUrl,
     generatePetGifs,
   };
 })();

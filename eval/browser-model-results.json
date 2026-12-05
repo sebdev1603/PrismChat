@@ -1,0 +1,194 @@
+{
+  "status": "finished",
+  "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+  "runtime": "WebLLM 0.2.80",
+  "models": [
+    {
+      "model": "Qwen2.5-0.5B-Instruct-q4f32_1-MLC",
+      "tasks": [
+        {
+          "category": "reasoning",
+          "prompt": "Amber arrives after Violet but before Green. Which arrives last? Reply with only its color.",
+          "output": "Blue",
+          "pass": false,
+          "tokens": 1,
+          "decodeTokensPerSec": 27.247956403822926,
+          "firstTokenSeconds": 0.13080000000074507
+        },
+        {
+          "category": "reasoning",
+          "prompt": "A pack of six cards costs 18 coins. How many cards can 27 coins buy at the same unit price? Answer with one integer.",
+          "output": "To determine how many cards can be bought with 27 coins, we first need to find the cost of one card. Since a pack of six cards costs 18 coins, each card costs:\n\n\\[ \\frac{18 \\text{ coins}}{6 \\text{ cards}} = 3 \\text",
+          "pass": false,
+          "tokens": 63,
+          "decodeTokensPerSec": 32.20858895690186,
+          "firstTokenSeconds": 0.06790000000037252
+        },
+        {
+          "category": "coding",
+          "prompt": "Give only the value printed by Python: print(sum(range(2, 10, 3)))",
+          "output": "19",
+          "pass": false,
+          "tokens": 2,
+          "decodeTokensPerSec": 33.95585738518422,
+          "firstTokenSeconds": 0.06780000000074506
+        },
+        {
+          "category": "coding",
+          "prompt": "In JavaScript what does typeof null return? Reply with just the resulting word.",
+          "output": "\"object\"",
+          "pass": true,
+          "tokens": 3,
+          "decodeTokensPerSec": 33.03964757682141,
+          "firstTokenSeconds": 0.06409999999962747
+        },
+        {
+          "category": "knowledge",
+          "prompt": "Which element has atomic number 26? Return only its full English name.",
+          "output": "Platinum",
+          "pass": false,
+          "tokens": 2,
+          "decodeTokensPerSec": 23.529411764705884,
+          "firstTokenSeconds": 0.08840000000037253
+        },
+        {
+          "category": "instructions",
+          "prompt": "Output only the middle word in this sequence: thistle copper maple.",
+          "output": "maple",
+          "pass": false,
+          "tokens": 2,
+          "decodeTokensPerSec": 30.86419753050933,
+          "firstTokenSeconds": 0.06490000000037253
+        }
+      ],
+      "registryVramMB": 1060.2,
+      "loadMs": 4519,
+      "cacheGrowthBytes": 0
+    },
+    {
+      "model": "Qwen2.5-1.5B-Instruct-q4f32_1-MLC",
+      "tasks": [
+        {
+          "category": "reasoning",
+          "prompt": "Amber arrives after Violet but before Green. Which arrives last? Reply with only its color.",
+          "output": "Green",
+          "pass": true,
+          "tokens": 1,
+          "decodeTokensPerSec": 28.40909090818893,
+          "firstTokenSeconds": 0.21080000000074506
+        },
+        {
+          "category": "reasoning",
+          "prompt": "A pack of six cards costs 18 coins. How many cards can 27 coins buy at the same unit price? Answer with one integer.",
+          "output": "To determine how many cards 27 coins can buy, we first need to find the unit price of a card. The pack of six cards costs 18 coins, so the cost per card is:\n\n\\[ \\text{Cost per card} = \\frac{18 \\text{ coins}}{6 \\",
+          "pass": false,
+          "tokens": 63,
+          "decodeTokensPerSec": 28.323517511117608,
+          "firstTokenSeconds": 0.15690000000037252
+        },
+        {
+          "category": "coding",
+          "prompt": "Give only the value printed by Python: print(sum(range(2, 10, 3)))",
+          "output": "24",
+          "pass": false,
+          "tokens": 2,
+          "decodeTokensPerSec": 29.28257686724342,
+          "firstTokenSeconds": 0.1555
+        },
+        {
+          "category": "coding",
+          "prompt": "In JavaScript what does typeof null return? Reply with just the resulting word.",
+          "output": "object",
+          "pass": true,
+          "tokens": 1,
+          "decodeTokensPerSec": 24.27184465953578,
+          "firstTokenSeconds": 0.1505
+        },
+        {
+          "category": "knowledge",
+          "prompt": "Which element has atomic number 26? Return only its full English name.",
+          "output": "Sodium",
+          "pass": false,
+          "tokens": 2,
+          "decodeTokensPerSec": 28.653295129398607,
+          "firstTokenSeconds": 0.14869999999925493
+        },
+        {
+          "category": "instructions",
+          "prompt": "Output only the middle word in this sequence: thistle copper maple.",
+          "output": "The middle word in the sequence \"thistle copper maple\" is \"copper\".",
+          "pass": false,
+          "tokens": 17,
+          "decodeTokensPerSec": 25.902788358879256,
+          "firstTokenSeconds": 0.1493999999985099
+        }
+      ],
+      "registryVramMB": 1888.97,
+      "loadMs": 7415,
+      "cacheGrowthBytes": 0
+    },
+    {
+      "model": "Qwen3-4B-q4f16_1-MLC",
+      "tasks": [
+        {
+          "category": "reasoning",
+          "prompt": "Amber arrives after Violet but before Green. Which arrives last? Reply with only its color.",
+          "output": "Green.",
+          "pass": true,
+          "tokens": 2,
+          "decodeTokensPerSec": 15.860428231609106,
+          "firstTokenSeconds": 0.38879999999888243
+        },
+        {
+          "category": "reasoning",
+          "prompt": "A pack of six cards costs 18 coins. How many cards can 27 coins buy at the same unit price? Answer with one integer.",
+          "output": "To find out how many cards 27 coins can buy, follow these steps:\n\n1. **Find the price per card:**\n\n   A pack of 6 cards costs 18 coins, so:\n\n   $$\n   \\text{Price per card} = \\frac{18}{",
+          "pass": false,
+          "tokens": 59,
+          "decodeTokensPerSec": 14.034586931181703,
+          "firstTokenSeconds": 0.32159999999962746
+        },
+        {
+          "category": "coding",
+          "prompt": "Give only the value printed by Python: print(sum(range(2, 10, 3)))",
+          "output": "7",
+          "pass": false,
+          "tokens": 1,
+          "decodeTokensPerSec": 15.600624024598334,
+          "firstTokenSeconds": 0.44240000000037255
+        },
+        {
+          "category": "coding",
+          "prompt": "In JavaScript what does typeof null return? Reply with just the resulting word.",
+          "output": "null",
+          "pass": false,
+          "tokens": 1,
+          "decodeTokensPerSec": 17.30103806206072,
+          "firstTokenSeconds": 0.3097000000011176
+        },
+        {
+          "category": "knowledge",
+          "prompt": "Which element has atomic number 26? Return only its full English name.",
+          "output": "Iron.",
+          "pass": true,
+          "tokens": 2,
+          "decodeTokensPerSec": 19.455252918146936,
+          "firstTokenSeconds": 0.30980000000074503
+        },
+        {
+          "category": "instructions",
+          "prompt": "Output only the middle word in this sequence: thistle copper maple.",
+          "output": "maple",
+          "pass": false,
+          "tokens": 2,
+          "decodeTokensPerSec": 17.699115044247787,
+          "firstTokenSeconds": 0.30809999999962745
+        }
+      ],
+      "registryVramMB": 3431.59,
+      "loadMs": 242374,
+      "cacheGrowthBytes": 372602112
+    }
+  ],
+  "gpu": null
+}
